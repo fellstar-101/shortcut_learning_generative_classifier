@@ -43,7 +43,10 @@ def ensure_libero_importable():
         )
     if str(LIBERO_ROOT) not in sys.path:
         sys.path.insert(0, str(LIBERO_ROOT))
-    cfg_dir = Path(os.environ.setdefault("LIBERO_CONFIG_PATH", str(REPO_ROOT / ".libero_config")))
+    # Always use a project-local config, so we never overwrite ~/.libero/config.yaml or another
+    # LIBERO setup on the same machine.
+    cfg_dir = REPO_ROOT / ".libero_config"
+    os.environ["LIBERO_CONFIG_PATH"] = str(cfg_dir)
     cfg_dir.mkdir(parents=True, exist_ok=True)
     bench = LIBERO_ROOT / "libero" / "libero"
     cfg = {

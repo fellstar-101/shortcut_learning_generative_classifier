@@ -16,41 +16,46 @@ Work in progress.
 | `src/slgc/libero_scene.py` | LIBERO setup, demo loading, re-rendering with camera azimuth / table colour / distractor-bowl controls |
 | `scripts/download_libero.py` | downloads LIBERO-Spatial demo files from Hugging Face |
 | `scripts/smoke_test.py` | checks the simulator stack on a new machine |
+| `setup/setup_venv.sh` | creates `.venv` (Python 3.10) with the pinned simulator stack, via uv |
 | `setup/get_libero.sh` | clones LIBERO at the tested commit into `third_party/` |
+| `jobs/smoke_test.sbatch` | the smoke test as a Slurm job on a beehive GPU node |
 | `requirements-sim.txt` | simulator stack, pinned to versions tested together |
 
 ## Setup
 
-Requires Python 3.10. With conda:
+Requires Python 3.10 and [uv](https://docs.astral.sh/uv/). No conda needed.
 
 ```bash
-conda create -n slgc python=3.10 -y
-conda activate slgc
-pip install -r requirements-sim.txt
-```
-
-Or, without conda, using uv:
-
-```bash
-uv venv -p 3.10 .venv
+bash setup/setup_venv.sh        # creates .venv with requirements-sim.txt
+bash setup/get_libero.sh        # clones LIBERO at the tested commit into third_party/
 source .venv/bin/activate
-uv pip install -r requirements-sim.txt
+python scripts/smoke_test.py    # downloads task 1 (0.5 GB) if missing; expect "SMOKE TEST PASSED"
 ```
 
-Then fetch LIBERO and run the smoke test. The smoke test downloads one task file (0.5 GB) on first run:
+On a machine without a GPU, render on CPU with `MUJOCO_GL=osmesa python scripts/smoke_test.py`.
+
+### On beehive (TTIC)
+
+Code, venv and data live in home. Jobs copy their data to node-local `/scratch/$USER` before heavy I/O.
+
+On the login node:
 
 ```bash
+git clone https://github.com/fellstar-101/shortcut_learning_generative_classifier.git ~/shortcut_learning_generative_classifier
+cd ~/shortcut_learning_generative_classifier
+bash setup/setup_venv.sh
 bash setup/get_libero.sh
-python scripts/smoke_test.py
+.venv/bin/python scripts/download_libero.py --tasks 1 2 6 9     # about 2.4 GB
+sbatch jobs/smoke_test.sbatch
 ```
 
-On a machine without a GPU, use CPU rendering:
+The job runs on `dev-gpu` with 1 GPU and writes `slurm-slgc-smoke-<jobid>.out` in the repo folder.
 
-```bash
-MUJOCO_GL=osmesa python scripts/smoke_test.py
-```
-
-It should end with `SMOKE TEST PASSED` and write `outputs/smoke_test/first_frames.png`.
+Notes:
+- Use Python 3.10, not LIBERO's original 3.8. PyTorch builds for CUDA 12.8+, which the Blackwell nodes need, don't
+  exist for 3.8.
+- Don't install LIBERO's own `requirements.txt`: it pins torch 1.11 and won't run on the Blackwell nodes.
+- This repo keeps its own LIBERO config in `.libero_config/`. It never reads or changes `~/.libero/config.yaml`.
 
 ## What is not in the repo, and why
 
