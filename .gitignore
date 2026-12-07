@@ -1,0 +1,15 @@
+# Large or machine-specific files. They are recreated by the scripts (see README), not committed.
+data/
+outputs/
+checkpoints/
+third_party/
+.libero_config/
+.venv/
+venv*/
+wandb/
+*.hdf5
+*.h5
+*.pt
+*.ckpt
+__pycache__/
+*.pyc

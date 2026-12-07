@@ -1,0 +1,21 @@
+# Simulator + data stack, tested together on Python 3.10 (2026-12-07).
+# robosuite 1.4.0 breaks with MuJoCo 3.x (assertion in get_joint_qpos_addr), so MuJoCo is pinned to 2.3.7.
+robosuite==1.4.0
+mujoco==2.3.7
+bddl==1.0.1
+numpy==1.22.4
+scipy==1.13.1
+numba==0.68.1
+opencv-python==4.11.0.86
+pyopengl==3.1.10
+h5py==3.16.0
+easydict==1.9
+gym==0.25.2
+future==0.18.2
+matplotlib==3.5.3
+cloudpickle==2.1.0
+termcolor==3.3.0
+pyyaml==6.0.4
+pillow==12.3.0
+huggingface-hub==2.6.0
+tqdm==4.70.1

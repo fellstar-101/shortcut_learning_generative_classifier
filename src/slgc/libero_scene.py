@@ -1,0 +1,209 @@
+"""LIBERO-Spatial scenes: environment setup, demo loading, and controlled re-rendering.
+
+Re-rendering a stored LIBERO demo correctly needs three things the dataset does not make
+obvious. We found them on 2026-12-07 by comparing replays with the stored images.
+
+1. Scene layout. The cabinet and stove are placed randomly (by 1-2 cm) in each demo. Their
+   poses are in the demo's `model_file` XML, not in its `states` vector, because fixed
+   bodies have no joints. `LiberoScene.load_layout` copies them into the simulator.
+2. Image/state alignment. In the stored dataset, image t shows the scene *after* action t:
+   LIBERO's create_dataset.py saves the state before each step and the image after it.
+   Rendering from states[t] gives the scene *before* action t, which is the correct
+   observation to pair with actions[t].
+3. Renderer. Different OpenGL implementations (GPU/EGL vs. software/OSMesa) differ by about
+   1/255 per pixel. Render all training and evaluation images with the same backend.
+"""
+
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LIBERO_ROOT = Path(os.environ.get("LIBERO_ROOT", REPO_ROOT / "third_party" / "LIBERO"))
+HF_REPO_ID = "yifengzhu-hf/LIBERO-datasets"
+SUITE = "libero_spatial"
+
+_ORIENTATION_ATTRS = ("euler", "axisangle", "xyaxes", "zaxis")
+
+
+def ensure_libero_importable():
+    """Put the LIBERO clone on sys.path and write its config file non-interactively.
+
+    Without the config file, LIBERO asks for a dataset path on stdin at first import,
+    which would hang a batch job.
+    """
+    if not (LIBERO_ROOT / "libero" / "libero" / "__init__.py").exists():
+        raise FileNotFoundError(
+            f"LIBERO not found at {LIBERO_ROOT}. Run setup/get_libero.sh, or set LIBERO_ROOT."
+        )
+    if str(LIBERO_ROOT) not in sys.path:
+        sys.path.insert(0, str(LIBERO_ROOT))
+    cfg_dir = Path(os.environ.setdefault("LIBERO_CONFIG_PATH", str(REPO_ROOT / ".libero_config")))
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    bench = LIBERO_ROOT / "libero" / "libero"
+    cfg = {
+        "benchmark_root": str(bench),
+        "bddl_files": str(bench / "bddl_files"),
+        "init_states": str(bench / "init_files"),
+        "datasets": str(REPO_ROOT / "data" / "libero"),
+        "assets": str(bench / "assets"),
+    }
+    (cfg_dir / "config.yaml").write_text(yaml.dump(cfg))
+    # robosuite picks EGL (GPU) by default on Linux; OSMesa (CPU) needs PyOpenGL told too.
+    if os.environ.get("MUJOCO_GL") == "osmesa":
+        os.environ.setdefault("PYOPENGL_PLATFORM", "osmesa")
+
+
+def task_bddl_files():
+    """The 10 LIBERO-Spatial task files, in alphabetical order.
+
+    Task numbers used throughout the project (1-10) index this list; it matches the
+    order of the dataset files on Hugging Face.
+    """
+    bench = LIBERO_ROOT / "libero" / "libero"
+    files = sorted((bench / "bddl_files" / SUITE).glob("*.bddl"))
+    if len(files) != 10:
+        raise RuntimeError(f"expected 10 {SUITE} task files, found {len(files)}")
+    return files
+
+
+def task_name(task):
+    """Task number (1-10) or name -> name (the .bddl stem)."""
+    if isinstance(task, (int, np.integer)):
+        return task_bddl_files()[int(task) - 1].stem
+    return str(task)
+
+
+def dataset_filename(task):
+    """Path of a task's demo file inside the Hugging Face dataset repo."""
+    return f"{SUITE}/{task_name(task)}_demo.hdf5"
+
+
+def download_task(task, data_dir):
+    """Download one task's demo file (0.5-0.75 GB) from Hugging Face; returns its local path."""
+    from huggingface_hub import hf_hub_download
+
+    return Path(
+        hf_hub_download(HF_REPO_ID, repo_type="dataset", filename=dataset_filename(task), local_dir=str(data_dir))
+    )
+
+
+def load_demo(h5file, key):
+    """Read one demo from an open LIBERO hdf5 file."""
+    g = h5file[f"data/{key}"]
+    return {
+        "states": g["states"][()],
+        "actions": g["actions"][()],
+        "model_file": g.attrs["model_file"],
+        # Stored images are upside down (OpenGL convention) and one step ahead of `states`.
+        "stored_agentview": g["obs/agentview_rgb"][()],
+    }
+
+
+def _quat_mul(a, b):
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return np.array(
+        [
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        ]
+    )
+
+
+class LiberoScene:
+    """One LIBERO-Spatial task with controls for camera azimuth, table colour and the distractor bowl."""
+
+    def __init__(self, task, size=128, seed=0, camera="agentview"):
+        ensure_libero_importable()
+        from libero.libero.envs import OffScreenRenderEnv
+
+        self.task = task_name(task)
+        bddl = next(f for f in task_bddl_files() if f.stem == self.task)
+        text = bddl.read_text()
+        self.target = re.search(r"\(:obj_of_interest\s+([^\s)]+)", text).group(1)
+        self.distractors = sorted(set(re.findall(r"akita_black_bowl_\d+", text)) - {self.target})
+
+        self.size, self.camera = size, camera
+        self.env = OffScreenRenderEnv(bddl_file_name=str(bddl), camera_heights=size, camera_widths=size)
+        self.env.seed(seed)
+        self.env.reset()
+        self.sim = self.env.env.sim
+        m = self.sim.model
+
+        self._distractor_joints = [
+            next(j for j in m.joint_names if j.startswith(name)) for name in self.distractors
+        ]
+        self._body_pos0, self._body_quat0 = m.body_pos.copy(), m.body_quat.copy()
+
+        self._cam = m.camera_name2id(camera)
+        self._cam_pos0, self._cam_quat0 = m.cam_pos[self._cam].copy(), m.cam_quat[self._cam].copy()
+        # Rotate the camera about the vertical axis through the table centre.
+        self._pivot = self.sim.data.body_xpos[m.body_name2id("table")].copy()
+
+        table_geoms = [g for g in range(m.ngeom) if "table" in (m.geom_id2name(g) or "") and m.geom_matid[g] >= 0]
+        self._table_mats = sorted({int(m.geom_matid[g]) for g in table_geoms})
+        self._mat_rgba0 = m.mat_rgba[self._table_mats].copy()
+        self._mat_texid0 = m.mat_texid[self._table_mats].copy()
+
+    # ---- scene controls -------------------------------------------------------------
+    def load_layout(self, model_xml):
+        """Copy body poses from a demo's stored scene XML (fixes the cabinet/stove placement).
+
+        MuJoCo's saved XML omits pos when it is zero and quat when it is the identity,
+        so missing attributes mean those defaults.
+        """
+        m = self.sim.model
+        m.body_pos[:], m.body_quat[:] = self._body_pos0, self._body_quat0
+        names = set(m.body_names)
+        for b in ET.fromstring(model_xml).iter("body"):
+            name = b.get("name")
+            if name not in names:
+                continue
+            bid = m.body_name2id(name)
+            m.body_pos[bid] = [float(v) for v in b.get("pos", "0 0 0").split()]
+            if not any(b.get(a) for a in _ORIENTATION_ATTRS):
+                m.body_quat[bid] = [float(v) for v in b.get("quat", "1 0 0 0").split()]
+
+    def set_camera_azimuth(self, degrees):
+        """Rotate the camera by `degrees` about the vertical axis through the table centre (0 = original view)."""
+        r = np.deg2rad(degrees)
+        rz = np.array([[np.cos(r), -np.sin(r), 0.0], [np.sin(r), np.cos(r), 0.0], [0.0, 0.0, 1.0]])
+        pivot = np.array([self._pivot[0], self._pivot[1], 0.0])
+        m = self.sim.model
+        m.cam_pos[self._cam] = pivot + rz @ (self._cam_pos0 - pivot)
+        m.cam_quat[self._cam] = _quat_mul(np.array([np.cos(r / 2), 0.0, 0.0, np.sin(r / 2)]), self._cam_quat0)
+
+    def set_table_color(self, rgba=None):
+        """Paint the table a flat colour (RGBA in [0, 1]); None restores the original wood texture."""
+        m = self.sim.model
+        m.mat_rgba[self._table_mats] = self._mat_rgba0
+        m.mat_texid[self._table_mats] = self._mat_texid0
+        if rgba is not None:
+            m.mat_rgba[self._table_mats] = np.asarray(rgba, dtype=float)
+            m.mat_texid[self._table_mats] = -1
+
+    # ---- rendering ------------------------------------------------------------------
+    def render_state(self, state, hide_distractors=True):
+        """Render a flattened MuJoCo state with the current camera/table settings.
+
+        Returns an upright (H, W, 3) uint8 image. The distractor bowl is moved out of view
+        (below the floor) for rendering only, as in Xing et al.
+        """
+        self.sim.set_state_from_flattened(state)
+        if hide_distractors:
+            for j in self._distractor_joints:
+                self.sim.data.set_joint_qpos(j, np.array([0.0, 0.0, -5.0, 1.0, 0.0, 0.0, 0.0]))
+        self.sim.forward()
+        img = self.sim.render(width=self.size, height=self.size, camera_name=self.camera)
+        return np.ascontiguousarray(img[::-1])
+
+    def close(self):
+        self.env.close()
