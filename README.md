@@ -43,10 +43,14 @@ it when they end (`jobs/lib.sh`).
 Software is installed and data downloaded inside a CPU job, because the cluster docs say not to install on the
 login node; compute nodes have internet. `git clone` and `sbatch` are fine on the login node.
 
-1. On the login node:
+1. On the login node, clone the repo. If the repo is private, first give the cluster a read-only deploy key
+   (once; see "Private repo access" below) and clone with
+   `git clone git@github-slgc:fellstar-101/shortcut_learning_generative_classifier.git ~/shortcut_learning_generative_classifier`.
+   If it's public:
    ```bash
    git clone https://github.com/fellstar-101/shortcut_learning_generative_classifier.git ~/shortcut_learning_generative_classifier
    ```
+   Then start a CPU job:
    ```bash
    srun -p cpu --cpus-per-task=4 --time=01:00:00 --pty bash
    ```
@@ -77,6 +81,40 @@ login node; compute nodes have internet. `git clone` and `sbatch` are fine on th
    sbatch --partition=gpu --constraint=blackwell jobs/smoke_test.sbatch
    ```
    Check the constraint name in the cluster docs.
+
+#### Private repo access (deploy key)
+
+A deploy key gives the cluster read-only access to this one repository and nothing else in your GitHub account.
+On the login node:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/slgc_deploy -N "" -C "beehive read-only deploy key"
+```
+```bash
+cat ~/.ssh/slgc_deploy.pub
+```
+
+On GitHub, open the repo's Settings → Deploy keys → Add deploy key. Paste the printed line and leave "Allow write
+access" unticked. Then, on the login node, tell ssh to use that key for an alias `github-slgc`:
+
+```bash
+cat >> ~/.ssh/config <<'CFG'
+Host github-slgc
+  HostName ssh.github.com
+  Port 443
+  User git
+  IdentityFile ~/.ssh/slgc_deploy
+  IdentitiesOnly yes
+CFG
+chmod 600 ~/.ssh/config
+```
+```bash
+ssh -T git@github-slgc
+```
+
+The last command should say "You've successfully authenticated" (answer `yes` if it asks to trust the host). Port
+443 is used because some networks block ssh's usual port 22. `-N ""` means the key has no passphrase, which is a
+reasonable trade-off for a read-only key to one repository.
 
 Notes:
 - Use Python 3.10, not LIBERO's original 3.8. PyTorch builds for CUDA 12.8+, which the Blackwell nodes need, don't
