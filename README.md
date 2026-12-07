@@ -16,6 +16,8 @@ Work in progress.
 | `src/slgc/libero_scene.py` | LIBERO setup, demo loading, re-rendering with camera azimuth / table colour / distractor-bowl controls |
 | `scripts/download_libero.py` | downloads LIBERO-Spatial demo files from Hugging Face |
 | `scripts/smoke_test.py` | checks the simulator stack on a new machine |
+| `scripts/viewpoint_survey.py` | renders candidate tasks across camera azimuths; bowl visibility and image position, gripper in frame |
+| `scripts/show_viewpoint_levels.py` | ID and conflict first frames for a task pair under candidate viewpoint ranges |
 | `setup/setup_venv.sh` | creates `.venv` (Python 3.10) with the pinned simulator stack, via uv |
 | `setup/get_libero.sh` | clones LIBERO at the tested commit into `third_party/` |
 | `jobs/smoke_test.sbatch` | the smoke test as a Slurm job on a beehive GPU node |

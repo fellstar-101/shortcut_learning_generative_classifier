@@ -194,19 +194,58 @@ class LiberoScene:
             m.mat_texid[self._table_mats] = -1
 
     # ---- rendering ------------------------------------------------------------------
+    def set_state(self, state, hide_distractors=True):
+        """Load a flattened MuJoCo state (optionally with the distractor bowl moved below the floor) and forward."""
+        self.sim.set_state_from_flattened(state)
+        if hide_distractors:
+            for j in self._distractor_joints:
+                self.sim.data.set_joint_qpos(j, np.array([0.0, 0.0, -5.0, 1.0, 0.0, 0.0, 0.0]))
+        self.sim.forward()
+
     def render_state(self, state, hide_distractors=True):
         """Render a flattened MuJoCo state with the current camera/table settings.
 
         Returns an upright (H, W, 3) uint8 image. The distractor bowl is moved out of view
         (below the floor) for rendering only, as in Xing et al.
         """
-        self.sim.set_state_from_flattened(state)
-        if hide_distractors:
-            for j in self._distractor_joints:
-                self.sim.data.set_joint_qpos(j, np.array([0.0, 0.0, -5.0, 1.0, 0.0, 0.0, 0.0]))
-        self.sim.forward()
+        self.set_state(state, hide_distractors)
         img = self.sim.render(width=self.size, height=self.size, camera_name=self.camera)
         return np.ascontiguousarray(img[::-1])
+
+    def render_segmentation(self):
+        """Per-pixel geom id (-1 = background) of the *current* sim state, upright, (H, W) int32.
+
+        Call after set_state() or render_state(), with the same camera settings.
+        """
+        seg = self.sim.render(width=self.size, height=self.size, camera_name=self.camera, segmentation=True)
+        seg = seg[::-1]
+        geom = np.where(seg[..., 0] == 5, seg[..., 1], -1)  # 5 = mjOBJ_GEOM
+        return np.ascontiguousarray(geom.astype(np.int32))
+
+    def body_geom_ids(self, prefix):
+        """Ids of all geoms that belong to bodies whose name starts with `prefix` (e.g. 'akita_black_bowl_1')."""
+        m = self.sim.model
+        return np.array([g for g in range(m.ngeom) if m.body_id2name(m.geom_bodyid[g]).startswith(prefix)], dtype=int)
+
+    def body_xpos(self, name):
+        """World position of a body in the current sim state."""
+        return self.sim.data.body_xpos[self.sim.model.body_name2id(name)].copy()
+
+    def project(self, points):
+        """Project world points (N, 3) to (col, row) pixel coordinates in the upright image, plus depth.
+
+        Uses the current camera pose and the camera's vertical field of view (square images).
+        Returns (cols, rows, depth); depth > 0 means in front of the camera.
+        """
+        pts = np.atleast_2d(np.asarray(points, dtype=float))
+        d = self.sim.data
+        cam_pos, cam_mat = d.cam_xpos[self._cam], d.cam_xmat[self._cam].reshape(3, 3)
+        pc = (pts - cam_pos) @ cam_mat  # camera frame: x right, y up, looking along -z
+        depth = -pc[:, 2]
+        f = 0.5 * self.size / np.tan(np.deg2rad(self.sim.model.cam_fovy[self._cam]) / 2)
+        cols = 0.5 * self.size + f * pc[:, 0] / depth
+        rows = 0.5 * self.size - f * pc[:, 1] / depth
+        return cols, rows, depth
 
     def close(self):
         self.env.close()
