@@ -12,6 +12,16 @@ obvious. We found them on 2026-12-07 by comparing replays with the stored images
    observation to pair with actions[t].
 3. Renderer. Different OpenGL implementations (GPU/EGL vs. software/OSMesa) differ by about
    1/255 per pixel. Render all training and evaluation images with the same backend.
+
+New scenes from LIBERO's fixed start states (init_files) need two more things (found 2026-12-07):
+
+4. Settling. The stored start states are taken before physics settles: objects hover ~7 cm above the
+   table and time is 0. The demos' first states are 0.25 s later, after 5 control steps. LIBERO's
+   evaluation takes 5 all-zero steps; we take 4 zero steps and then one "open gripper" step
+   (SETTLE_GRIPPER), which reproduces the demos' finger opening (0.0336 vs. 0.0340 m) better.
+5. Fixture layout. env.reset() re-samples the cabinet/stove placement (1-2 cm). With robosuite's default
+   hard reset it also rebuilds the whole model, which would undo our camera/table changes; we build the
+   environment with hard_reset=False, so reset keeps the model and only re-samples the layout.
 """
 
 import os
@@ -29,6 +39,8 @@ HF_REPO_ID = "yifengzhu-hf/LIBERO-datasets"
 SUITE = "libero_spatial"
 
 _ORIENTATION_ATTRS = ("euler", "axisangle", "xyaxes", "zaxis")
+# Gripper command for each of the 5 settling steps after loading a start state (see note 4 above).
+SETTLE_GRIPPER = (0.0, 0.0, 0.0, 0.0, -1.0)
 
 
 def ensure_libero_importable():
@@ -96,6 +108,14 @@ def download_task(task, data_dir):
     )
 
 
+def load_init_states(task):
+    """LIBERO's 50 fixed start states for a task, (50, state_dim) float64. Unsettled: see note 4 above."""
+    import torch  # the files are torch-pickled numpy arrays
+
+    path = LIBERO_ROOT / "libero" / "libero" / "init_files" / SUITE / f"{task_name(task)}.pruned_init"
+    return np.asarray(torch.load(path, weights_only=False))
+
+
 def load_demo(h5file, key):
     """Read one demo from an open LIBERO hdf5 file."""
     g = h5file[f"data/{key}"]
@@ -135,7 +155,9 @@ class LiberoScene:
         self.distractors = sorted(set(re.findall(r"akita_black_bowl_\d+", text)) - {self.target})
 
         self.size, self.camera = size, camera
-        self.env = OffScreenRenderEnv(bddl_file_name=str(bddl), camera_heights=size, camera_widths=size)
+        # hard_reset=False: reset() keeps the model (and our camera/table edits); see note 5 above.
+        self.env = OffScreenRenderEnv(bddl_file_name=str(bddl), camera_heights=size, camera_widths=size,
+                                      hard_reset=False)
         self.env.seed(seed)
         self.env.reset()
         self.sim = self.env.env.sim
@@ -157,6 +179,38 @@ class LiberoScene:
         self._mat_texid0 = m.mat_texid[self._table_mats].copy()
 
     # ---- scene controls -------------------------------------------------------------
+    def fixture_bodies(self):
+        """Root bodies of the fixtures LIBERO places at reset (cabinet, stove)."""
+        return sorted(f.root_body for f in self.env.env.fixtures_dict.values())
+
+    def get_fixture_layout(self):
+        """Current fixture poses as {body: (pos[3], quat[4])}."""
+        m = self.sim.model
+        return {b: (m.body_pos[m.body_name2id(b)].copy(), m.body_quat[m.body_name2id(b)].copy())
+                for b in self.fixture_bodies()}
+
+    def set_fixture_layout(self, layout):
+        m = self.sim.model
+        for b, (pos, quat) in layout.items():
+            m.body_pos[m.body_name2id(b)] = pos
+            m.body_quat[m.body_name2id(b)] = quat
+
+    def start_from_init_state(self, init_state, layout_seed):
+        """Make a new scene the way LIBERO's evaluation does: reset (new fixture layout), load a stored start
+        state, settle for 5 control steps. Returns (settled flattened state, fixture layout).
+
+        Re-seeds numpy's global RNG for the reset (LIBERO's samplers use it) and restores it afterwards.
+        """
+        rng_state = np.random.get_state()
+        np.random.seed(layout_seed)
+        self.env.reset()
+        np.random.set_state(rng_state)
+        assert self.env.env.sim is self.sim, "environment was rebuilt; expected hard_reset=False"
+        self.env.set_init_state(init_state)
+        for g in SETTLE_GRIPPER:
+            self.env.step(np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, g]))
+        return self.sim.get_state().flatten(), self.get_fixture_layout()
+
     def load_layout(self, model_xml):
         """Copy body poses from a demo's stored scene XML (fixes the cabinet/stove placement).
 
