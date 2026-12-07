@@ -1,6 +1,19 @@
-"""Pieces shared by the discriminative and generative planners: data loading, image preparation, metrics.
+"""Pieces shared by the discriminative and generative planners: data loading, image preparation, metrics,
+checkpoint selection.
 
-Both planners must see identical inputs and be scored identically, so everything that touches either lives here.
+Both planners must see identical inputs and be scored and selected identically, so everything that touches either
+lives here.
+
+Checkpoint selection (fixed before any run; the same for both planners):
+- Candidates: CANDIDATES evenly spaced checkpoints, the last one at the end of training (candidate_steps).
+- Each rule picks the candidate with the highest validation accuracy on its validation images; among candidates tied
+  on accuracy, the latest. (Validation loss would almost always pick the latest anyway, by differences of ~1e-8.)
+- Main rule, majority only: every validation demo seen from its own task's range. No conflict image is used.
+- Robustness check, practitioner: a validation set drawn like the training data, scored by plain average accuracy
+  (no group labels). Each validation demo is a counterexample (all its views from the other task's range) with
+  probability m/n, independently. Simulated PRACTITIONER_SPLITS times per run (practitioner_splits); we report the
+  mean over splits ("luck of the split" as the spread). The training set keeps exactly m counterexamples, a
+  deliberate simplification: a real practitioner's split would move a counterexample out of training.
 """
 
 import json
@@ -10,6 +23,10 @@ from pathlib import Path
 import numpy as np
 
 from .planner_data import load_split, subset, training_indices
+
+CANDIDATES = 10
+PRACTITIONER_SPLITS = 1000
+_SPLITS_PURPOSE = 5  # first word of the random-stream key; planner_data uses 0-4
 
 
 def load_run_data(data_dir, seed, n, m):
@@ -91,12 +108,58 @@ def cell_metrics(pred, label, view, tasks, rho=None, loss=None):
     return out
 
 
-def selection_key(val_metrics):
-    """Model selection on ID validation only: higher rho-weighted accuracy, then lower rho-weighted loss.
+def candidate_steps(total_steps, k=CANDIDATES):
+    """The k checkpoints selection may choose from: evenly spaced, the last at total_steps."""
+    return sorted({int(round(total_steps * i / k)) for i in range(1, k + 1)})
 
-    At rho = 1 the conflict cells get weight 0, so no conflict data is used.
+
+def practitioner_splits(seed, n, m, n_demos, n_splits=PRACTITIONER_SPLITS):
+    """Simulated practitioner validation splits: bool (n_splits, 2 tasks, n_demos), True = counterexample demo.
+
+    Each validation demo is a counterexample with probability m/n (the training rate), independently. Depends only on
+    (seed, n, m), so both planners get the same splits.
     """
-    return (val_metrics["id_acc"], -val_metrics["id_loss"])
+    rng = np.random.default_rng([_SPLITS_PURPOSE, seed, n, m])
+    return rng.random((n_splits, 2, n_demos)) < m / n
+
+
+def majority_split(n_demos):
+    """The majority-only validation set as a single split: no counterexample demos."""
+    return np.zeros((1, 2, n_demos), dtype=bool)
+
+
+def select_candidates(val_correct, val, splits):
+    """For each split, the index of the chosen candidate: highest validation accuracy, ties -> latest.
+
+    val_correct: bool (K, N), correctness of each validation image at each candidate (in training order).
+    val: the validation set (label, view, item per image). splits: bool (S, 2, D) from practitioner_splits or
+    majority_split. A split's validation images are, for each demo, its views from its own range, or from the other
+    range if the split marks it a counterexample. Every demo has as many views in each range, so all splits have the
+    same number of images and counts of correct images compare exactly.
+    """
+    label, view, item = val["label"], val["view"], val["item"]
+    n_demos = splits.shape[2]
+    k = val_correct.shape[0]
+    counts = np.zeros((k, 2, n_demos, 2), dtype=np.int64)  # (candidate, task, demo, own/other range)
+    sizes = set()
+    for lab in (0, 1):
+        for d in range(n_demos):
+            for other in (0, 1):
+                sel = (label == lab) & (item == d) & ((view != label) if other else (view == label))
+                counts[:, lab, d, other] = val_correct[:, sel].sum(1)
+                sizes.add(int(sel.sum()))
+    if len(sizes) != 1 or 0 in sizes:
+        raise ValueError(f"validation demos need equal, non-zero view counts per range; got {sorted(sizes)}")
+    base = counts[..., 0].sum((1, 2))  # (K,): all demos from their own range
+    delta = (counts[..., 1] - counts[..., 0]).reshape(k, -1)  # (K, 2D): change if a demo is a counterexample
+    n_correct = base[None, :] + splits.reshape(len(splits), -1).astype(np.int64) @ delta.T  # (S, K)
+    return k - 1 - np.argmax(n_correct[:, ::-1], axis=1)  # argmax over reversed order = latest among ties
+
+
+def summarize_values(x):
+    x = np.asarray(x, dtype=float)
+    return {"mean": float(x.mean()), "std": float(x.std()), "q05": float(np.quantile(x, 0.05)),
+            "q50": float(np.quantile(x, 0.5)), "q95": float(np.quantile(x, 0.95))}
 
 
 def torch_device(name="auto"):

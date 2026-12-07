@@ -16,7 +16,7 @@
 #   sbatch jobs/h1_sweep.sbatch
 # The training grid can be widened with environment variables (space-separated lists), e.g. counterexamples and
 # input resolutions:
-#   MS="0 1 4" SIZES="32 84" sbatch jobs/h1_sweep.sbatch
+#   MS="0 1 2 4" SIZES="48 64 84" sbatch jobs/h1_sweep.sbatch
 # Results: outputs/h1_sweep/<dataset>/disc_px<size>_n<n>_m<m>_seed<s>/results.json. Summary table:
 #   python3 scripts/summarize_results.py outputs/h1_sweep
 set -euo pipefail

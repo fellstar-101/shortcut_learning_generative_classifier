@@ -5,9 +5,12 @@ Reads every results.json under the given folders. Uses only the standard library
     python scripts/summarize_results.py outputs/h1_sweep
     python scripts/summarize_results.py outputs/h1_sweep --csv outputs/h1_sweep/summary.csv
 
-Columns: d = distance between the range centres (deg); px = planner input resolution; conflict acc = mean of the two conflict cells; the two cells
-are also shown separately ("A in B's view" = a task-A scene seen from task B's range); SC = shortcut rate =
-1 - conflict acc. "dev" marks configurations with software-rendered (development-only) images.
+Columns: d = distance between the range centres (deg); px = planner input resolution. Test metrics use the main
+checkpoint selection (majority-only validation). Conflict acc = mean of the two conflict cells, also shown separately
+("A in B's view" = a task-A scene seen from task B's range). "practitioner" = conflict acc under the robustness-check
+selection (validation drawn like the training data), averaged over simulated splits; "split spread" = the mean over
+seeds of its std over splits (luck of the split), while +- is the std over seeds (luck of training).
+"dev" marks configurations with software-rendered (development-only) images.
 """
 
 import argparse
@@ -46,8 +49,9 @@ def main():
         groups[(r["planner"], tuple(r["pair"]), tuple(r["centres"]), r["radius"], r["hparams"]["input_size"],
                 r["n"], r["m"])].append(r)
 
-    header = ["planner", "pair", "ranges (deg)", "d", "px", "n", "m", "rho", "seeds", "val ID acc", "test majority acc",
-              "test conflict acc", "A in B's view", "B in A's view", "SC", "dev"]
+    header = ["planner", "pair", "ranges (deg)", "d", "px", "n", "m", "rho", "seeds", "val majority acc",
+              "test majority acc", "test conflict acc", "A in B's view", "B in A's view", "practitioner",
+              "split spread", "dev"]
     rows = []
     for (planner, pair, centres, radius, px, n, m), rs in sorted(
             groups.items(), key=lambda kv: (kv[0][0], kv[0][1], abs(kv[0][2][1] - kv[0][2][0]), kv[0][4], kv[0][5],
@@ -63,11 +67,12 @@ def main():
             planner, f"{a}+{b}",
             f"{a}: {centres[0] - radius:g}-{centres[0] + radius:g}, {b}: {centres[1] - radius:g}-{centres[1] + radius:g}",
             f"{abs(centres[1] - centres[0]):g}", px, n, m, f"{1 - m / n:.3f}", len(rs),
-            fmt([r["val"]["id_acc"] for r in rs]),
+            fmt([r["val"]["majority_acc"] for r in rs]),
             fmt([r["test"]["majority_acc"] for r in rs]),
             fmt([r["test"]["conflict_acc"] for r in rs]),
             fmt(cells(f"task{a}_view{b}")), fmt(cells(f"task{b}_view{a}")),
-            fmt([r["test"]["shortcut_rate"] for r in rs]),
+            fmt([r["practitioner"]["test_conflict_acc"]["mean"] for r in rs]),
+            f"{statistics.fmean(r['practitioner']['test_conflict_acc']['std'] for r in rs):.3f}",
             "dev" if any(r.get("development_only") for r in rs) else "",
         ])
 
@@ -77,16 +82,19 @@ def main():
         print("| " + " | ".join(str(c) for c in row) + " |")
 
     if args.csv:
-        fields = ["planner", "pair", "centres", "radius", "input_size", "n", "m", "rho", "seed", "selected_step", "val_id_acc",
-                  "test_majority_acc", "test_conflict_acc", "shortcut_rate", "cells", "development_only", "path"]
+        fields = ["planner", "pair", "centres", "radius", "input_size", "n", "m", "rho", "seed", "selected_step",
+                  "val_majority_acc", "test_majority_acc", "test_conflict_acc", "cells", "practitioner_conflict_mean",
+                  "practitioner_conflict_std", "development_only", "path"]
         with open(args.csv, "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(fields)
             for r in runs:
                 w.writerow([r["planner"], "+".join(map(str, r["pair"])), "/".join(f"{c:g}" for c in r["centres"]),
-                            r["radius"], r["hparams"]["input_size"], r["n"], r["m"], r["rho"], r["seed"], r["selected_step"], r["val"]["id_acc"],
-                            r["test"]["majority_acc"], r["test"]["conflict_acc"], r["test"]["shortcut_rate"],
-                            json.dumps({k: c["acc"] for k, c in r["test"]["cells"].items()}),
+                            r["radius"], r["hparams"]["input_size"], r["n"], r["m"], r["rho"], r["seed"],
+                            r["selected_step"], r["val"]["majority_acc"], r["test"]["majority_acc"],
+                            r["test"]["conflict_acc"], json.dumps({k: c["acc"] for k, c in r["test"]["cells"].items()}),
+                            r["practitioner"]["test_conflict_acc"]["mean"],
+                            r["practitioner"]["test_conflict_acc"]["std"],
                             r.get("development_only", False), r["_path"]])
         print(f"wrote {args.csv}", file=sys.stderr)
 

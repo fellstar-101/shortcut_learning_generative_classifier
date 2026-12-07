@@ -123,7 +123,7 @@ python3 scripts/summarize_results.py outputs/h1_sweep
 ```
 
 The default grid is rho = 1 at 84 px. Environment variables widen it (space-separated lists; see the job file):
-`MS="0 1 4" SIZES="32 84" sbatch jobs/h1_sweep.sbatch`.
+`MS="0 1 2 4" SIZES="48 64 84" sbatch jobs/h1_sweep.sbatch`.
 
 #### Private repo access (deploy key)
 
