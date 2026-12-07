@@ -1,0 +1,95 @@
+"""Summarize planner runs: mean +- std over seeds of the test metrics, one row per configuration.
+
+Reads every results.json under the given folders. Uses only the standard library, so it runs with any Python 3.
+
+    python scripts/summarize_results.py outputs/h1_sweep
+    python scripts/summarize_results.py outputs/h1_sweep --csv outputs/h1_sweep/summary.csv
+
+Columns: d = distance between the range centres (deg); px = planner input resolution; conflict acc = mean of the two conflict cells; the two cells
+are also shown separately ("A in B's view" = a task-A scene seen from task B's range); SC = shortcut rate =
+1 - conflict acc. "dev" marks configurations with software-rendered (development-only) images.
+"""
+
+import argparse
+import csv
+import json
+import statistics
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+
+def fmt(values):
+    if not values:
+        return "-"
+    mean = statistics.fmean(values)
+    return f"{mean:.3f}" if len(values) < 2 else f"{mean:.3f} ± {statistics.stdev(values):.3f}"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("roots", type=Path, nargs="+")
+    ap.add_argument("--csv", type=Path, default=None, help="also write per-run rows to this CSV file")
+    args = ap.parse_args()
+
+    runs = []
+    for root in args.roots:
+        for p in sorted(root.rglob("results.json")):
+            r = json.loads(p.read_text())
+            r["_path"] = str(p.parent)
+            runs.append(r)
+    if not runs:
+        sys.exit(f"no results.json under {[str(r) for r in args.roots]}")
+
+    groups = defaultdict(list)
+    for r in runs:
+        groups[(r["planner"], tuple(r["pair"]), tuple(r["centres"]), r["radius"], r["hparams"]["input_size"],
+                r["n"], r["m"])].append(r)
+
+    header = ["planner", "pair", "ranges (deg)", "d", "px", "n", "m", "rho", "seeds", "val ID acc", "test majority acc",
+              "test conflict acc", "A in B's view", "B in A's view", "SC", "dev"]
+    rows = []
+    for (planner, pair, centres, radius, px, n, m), rs in sorted(
+            groups.items(), key=lambda kv: (kv[0][0], kv[0][1], abs(kv[0][2][1] - kv[0][2][0]), kv[0][4], kv[0][5],
+                                            kv[0][6])):
+        a, b = pair
+        cells = lambda key: [r["test"]["cells"][key]["acc"] for r in rs]  # noqa: E731
+        hp = {json.dumps({k: v for k, v in r["hparams"].items() if k not in ("seed", "out", "data", "device")},
+                         sort_keys=True) for r in rs}
+        if len(hp) > 1:
+            print(f"WARNING: runs of {planner} {pair} {centres} {px}px n={n} m={m} differ in hyperparameters",
+                  file=sys.stderr)
+        rows.append([
+            planner, f"{a}+{b}",
+            f"{a}: {centres[0] - radius:g}-{centres[0] + radius:g}, {b}: {centres[1] - radius:g}-{centres[1] + radius:g}",
+            f"{abs(centres[1] - centres[0]):g}", px, n, m, f"{1 - m / n:.3f}", len(rs),
+            fmt([r["val"]["id_acc"] for r in rs]),
+            fmt([r["test"]["majority_acc"] for r in rs]),
+            fmt([r["test"]["conflict_acc"] for r in rs]),
+            fmt(cells(f"task{a}_view{b}")), fmt(cells(f"task{b}_view{a}")),
+            fmt([r["test"]["shortcut_rate"] for r in rs]),
+            "dev" if any(r.get("development_only") for r in rs) else "",
+        ])
+
+    print("| " + " | ".join(header) + " |")
+    print("|" + "---|" * len(header))
+    for row in rows:
+        print("| " + " | ".join(str(c) for c in row) + " |")
+
+    if args.csv:
+        fields = ["planner", "pair", "centres", "radius", "input_size", "n", "m", "rho", "seed", "selected_step", "val_id_acc",
+                  "test_majority_acc", "test_conflict_acc", "shortcut_rate", "cells", "development_only", "path"]
+        with open(args.csv, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(fields)
+            for r in runs:
+                w.writerow([r["planner"], "+".join(map(str, r["pair"])), "/".join(f"{c:g}" for c in r["centres"]),
+                            r["radius"], r["hparams"]["input_size"], r["n"], r["m"], r["rho"], r["seed"], r["selected_step"], r["val"]["id_acc"],
+                            r["test"]["majority_acc"], r["test"]["conflict_acc"], r["test"]["shortcut_rate"],
+                            json.dumps({k: c["acc"] for k, c in r["test"]["cells"].items()}),
+                            r.get("development_only", False), r["_path"]])
+        print(f"wrote {args.csv}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

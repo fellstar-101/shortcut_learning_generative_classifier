@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=slgc-h1
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=16G
+#SBATCH --time=02:00:00
+#SBATCH --array=0-7
+#SBATCH --output=slurm-%x-%A_%a.out
+# H1 sanity sweep at rho = 1 (no counterexamples): does the discriminative planner follow the viewpoint cue on
+# conflict scenes? Task pairs 2+3 and 2+9; distance between the two viewpoint ranges d = 10, 20, 40, 70 deg (centres
+# 45 -+ d/2, radius 5, task 2 in the lower range); n = 40 demos per task; seeds 0-2.
+# Each array task renders one dataset on the GPU (EGL) into node-local scratch, then trains the three seeds.
+#
+# Submit from the repo root (task 3's demo file must be downloaded first; README, "On beehive"):
+#   sbatch jobs/h1_sweep.sbatch
+# The training grid can be widened with environment variables (space-separated lists), e.g. counterexamples and
+# input resolutions:
+#   MS="0 1 4" SIZES="32 84" sbatch jobs/h1_sweep.sbatch
+# Results: outputs/h1_sweep/<dataset>/disc_px<size>_n<n>_m<m>_seed<s>/results.json. Summary table:
+#   python3 scripts/summarize_results.py outputs/h1_sweep
+set -euo pipefail
+cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
+source jobs/lib.sh
+
+PAIRS=("2 3" "2 9")
+DISTANCES=(10 20 40 70)
+SEEDS=(${SEEDS:-0 1 2})
+NS=(${NS:-40})        # training demos per task
+MS=(${MS:-0})         # of which counterexamples
+SIZES=(${SIZES:-84})  # planner input resolution
+i=${SLURM_ARRAY_TASK_ID:-0}
+read -r A B <<< "${PAIRS[$((i / ${#DISTANCES[@]}))]}"
+D=${DISTANCES[$((i % ${#DISTANCES[@]}))]}
+CA=$((45 - D / 2))
+CB=$((45 + D / 2))
+NAME=$(python -c "import sys; sys.path.insert(0, 'src'); from slgc.planner_data import dataset_dirname; print(dataset_dirname(($A, $B), ($CA, $CB), 5))")
+OUT="outputs/h1_sweep/$NAME"
+echo "array task $i: pair $A+$B, d=$D (task $A: $((CA - 5))-$((CA + 5)) deg, task $B: $((CB - 5))-$((CB + 5)) deg) -> $OUT"
+mkdir -p "$OUT"
+
+# Render (reads only the first state of each demo, so the LIBERO files are read in place, not staged).
+python scripts/build_planner_data.py --pair "$A" "$B" --centres "$CA" "$CB" --radius 5 --seeds "${SEEDS[@]}" \
+    --out-root "$JOB_SCRATCH/planner_data"
+DATA="$JOB_SCRATCH/planner_data/$NAME"
+cp "$DATA/manifest.json" "$OUT/"
+python scripts/show_planner_data.py --data "$DATA" --seed 0 --n 40 --m 0 --out "$OUT/sheet_seed0.png"
+
+for px in "${SIZES[@]}"; do
+    for n in "${NS[@]}"; do
+        for m in "${MS[@]}"; do
+            [ "$m" -le "$n" ] || continue
+            for s in "${SEEDS[@]}"; do
+                python scripts/train_planner.py --data "$DATA" --seed "$s" --n "$n" --m "$m" --input-size "$px" \
+                    --out "$OUT/disc_px${px}_n${n}_m${m}_seed$s"
+            done
+        done
+    done
+done

@@ -1,0 +1,11 @@
+# Training stack (PyTorch). Install into the same .venv as the simulator (requirements-sim.txt):
+# closed-loop evaluation runs the policy and the simulator in one Python process.
+#   uv pip install --python .venv/bin/python -r requirements-sim.txt -r requirements-train.txt
+#
+# PyTorch 2.14.1 is the last release with Python 3.10 wheels (2.15 needs Python >= 3.11). We are on 3.10
+# because robosuite 1.4.0's numpy==1.22.4 has no wheels for newer Pythons.
+# The PyPI wheel is built for CUDA 13 (needs NVIDIA driver >= 580 and a GPU of compute capability >= 7.5,
+# i.e. Turing or newer); on a machine without a GPU it runs on CPU.
+torch==2.14.1
+torchvision==0.29.1
+numpy==1.22.4   # the simulator's pin; listed here so installing this file alone cannot upgrade it

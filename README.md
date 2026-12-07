@@ -18,18 +18,27 @@ Work in progress.
 | `scripts/smoke_test.py` | checks the simulator stack on a new machine |
 | `scripts/viewpoint_survey.py` | renders candidate tasks across camera azimuths; bowl visibility and image position, gripper in frame |
 | `scripts/show_viewpoint_levels.py` | ID and conflict first frames for a task pair under candidate viewpoint ranges |
+| `src/slgc/planner_data.py` | planner datasets: demo splits, viewpoint sampling, first-frame rendering, counterexample selection |
+| `src/slgc/planner_common.py` | shared by both planners: data loading, image preparation, metrics, model selection |
+| `src/slgc/models.py` | planner networks (ResNet-18 with GroupNorm, from scratch) |
+| `scripts/build_planner_data.py` | renders a planner dataset for one task pair and viewpoint configuration |
+| `scripts/train_planner.py` | trains and evaluates the discriminative planner on one configuration (n, m, seed) |
+| `scripts/show_planner_data.py` | contact sheet of a dataset's training and test images, as the planners see them |
+| `scripts/summarize_results.py` | table of test metrics over seeds, one row per configuration (standard library only) |
 | `setup/setup_venv.sh` | creates `.venv` (Python 3.10) with the pinned simulator stack, via uv |
 | `setup/get_libero.sh` | clones LIBERO at the tested commit into `third_party/` |
 | `jobs/smoke_test.sbatch` | the smoke test as a Slurm job on a beehive GPU node |
+| `jobs/h1_sweep.sbatch` | H1 check (rho = 1) over two task pairs and four viewpoint distances, as a Slurm array job |
 | `jobs/lib.sh` | shared job setup: per-job node-local scratch folder, deleted when the job ends (also on time-limit kills) |
 | `requirements-sim.txt` | simulator stack, pinned to versions tested together |
+| `requirements-train.txt` | PyTorch, installed into the same venv (`setup_venv.sh --train`) |
 
 ## Setup
 
 Requires Python 3.10 and [uv](https://docs.astral.sh/uv/). No conda needed.
 
 ```bash
-bash setup/setup_venv.sh        # creates .venv with requirements-sim.txt
+bash setup/setup_venv.sh        # creates .venv with requirements-sim.txt; add --train for PyTorch
 bash setup/get_libero.sh        # clones LIBERO at the tested commit into third_party/
 source .venv/bin/activate
 python scripts/smoke_test.py    # downloads task 1 (0.5 GB) if missing; expect "SMOKE TEST PASSED"
@@ -65,10 +74,10 @@ login node; compute nodes have internet. `git clone` and `sbatch` are fine on th
    ```
 3. Still inside the job, set up and download (about 2.4 GB), then `exit`:
    ```bash
-   cd ~/shortcut_learning_generative_classifier && bash setup/setup_venv.sh && bash setup/get_libero.sh
+   cd ~/shortcut_learning_generative_classifier && bash setup/setup_venv.sh --train && bash setup/get_libero.sh
    ```
    ```bash
-   .venv/bin/python scripts/download_libero.py --tasks 1 2 6 9
+   .venv/bin/python scripts/download_libero.py --tasks 1 2 3 9
    ```
 4. Back on the login node, submit the smoke test. Check on it with `squeue -u $USER`; its log is
    `slurm-slgc-smoke-<jobid>.out` in the repo folder.
@@ -83,6 +92,38 @@ login node; compute nodes have internet. `git clone` and `sbatch` are fine on th
    sbatch --partition=gpu --constraint=blackwell jobs/smoke_test.sbatch
    ```
    Check the constraint name in the cluster docs.
+
+#### Planner experiments
+
+A planner dataset is one task pair with one viewpoint range per task. Its training set is n demos per task, m of them
+counterexamples rendered from the other task's range (rho = 1 - m/n). See the docstring of
+`src/slgc/planner_data.py` for the splits and file layout.
+
+```bash
+python scripts/build_planner_data.py --pair 2 9 --centres 35 55 --radius 5 --seeds 0 1 2
+```
+```bash
+python scripts/train_planner.py --data outputs/planner_data/pair2-9_c35-55_r5 --seed 0 --n 40 --m 0 --out outputs/runs/pair2-9_c35-55_r5/disc_n40_m0_seed0
+```
+```bash
+python scripts/summarize_results.py outputs/runs
+```
+
+Training and evaluation images must be rendered on beehive GPUs. Images rendered on CPU (`MUJOCO_GL=osmesa`) differ
+by about 1/255 per pixel; the training script and the summary mark such results "development-only".
+
+On beehive, the H1 check runs as one array job: 8 tasks (two pairs x four viewpoint distances), each rendering its
+dataset on the GPU into node-local scratch and training three seeds:
+
+```bash
+sbatch jobs/h1_sweep.sbatch
+```
+```bash
+python3 scripts/summarize_results.py outputs/h1_sweep
+```
+
+The default grid is rho = 1 at 84 px. Environment variables widen it (space-separated lists; see the job file):
+`MS="0 1 4" SIZES="32 84" sbatch jobs/h1_sweep.sbatch`.
 
 #### Private repo access (deploy key)
 

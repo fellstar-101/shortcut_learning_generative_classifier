@@ -1,0 +1,287 @@
+"""Planner datasets: first frames of LIBERO-Spatial scenes, rendered from controlled camera viewpoints.
+
+A planner sees one image, the first frame o_0 of an episode, and predicts which of two tasks (A, B) the scene
+belongs to. The spurious cue is the camera azimuth. Task A's demos are rendered from the range
+R_A = [c_A - r, c_A + r] and task B's from R_B, except for m counterexample ("minority") demos per task, which are
+rendered from the other task's range. rho = 1 - m/n is the fraction of demos whose viewpoint agrees with their task.
+All of a demo's views come from one range, so minority demos are distinct scenes.
+
+Splits per task, fixed for the whole project:
+- LIBERO's 50 demos -> 40 pool demos (training) + 10 validation demos, by a fixed permutation (SPLIT_SEED).
+- Test scenes: LIBERO's 50 fixed start states. They are new scenes, not the demos' starting states (nearest demo
+  1-2.6 cm away in summed object positions, about the spacing between demos). Each is placed with a fresh cabinet/stove
+  layout and settled as in LIBERO's evaluation (LiberoScene.start_from_init_state).
+
+build_dataset() writes one directory per (task pair, range centres, radius):
+- pool_seed{s}.npz: every pool demo rendered from BOTH ranges, V views each, plus seed s's demo order. A training
+  set (n, m) is a selection from it (training_indices): the first n demos in seed s's order, of which the first m use
+  the other task's range. Sets are nested: raising m only turns majority demos into minority ones; raising n only
+  adds majority demos.
+- val.npz: the 10 validation demos per task, from both ranges.
+- test.npz: the 50 settled start states per task, from both ranges, plus their states and fixture layouts (so a
+  closed-loop evaluation can start from the same scenes).
+- manifest.json: configuration, demo splits, renderer, image hashes.
+
+Every image file holds images (N, H, W, 3) uint8 (upright), label (N,) 0 = task A / 1 = task B, view (N,)
+0 = A's range / 1 = B's range, azimuth (N,) degrees, and item (N,): the demo's position in the pool or validation
+list, or the start-state index. A row with label != view is a conflict (minority-type) image.
+
+Viewpoints within a range are stratified: k views of one scene fall one in each of k equal slices of the range, at a
+uniform position within the slice. Each view is still uniform over the range, and a scene's views are spread out.
+Random streams are keyed by (purpose, seed, task, range), so files built in different calls, or with a different
+list of seeds, are identical.
+"""
+
+import hashlib
+import json
+import multiprocessing as mp
+import os
+from pathlib import Path
+
+import numpy as np
+
+from .libero_scene import REPO_ROOT, LiberoScene, dataset_filename, load_init_states, task_name
+
+N_DEMOS, POOL_SIZE = 50, 40
+SPLIT_SEED = 0
+VAL_SEED, TEST_SEED = 10_000, 20_000  # fixed: validation and test viewpoints are shared by all runs
+# Purposes, the first word of every random stream's key. They must differ: numpy pads short keys with zeros, so
+# [0, t] and [0, t, 0, 0] would be the same stream.
+_POOL, _VAL, _TEST, _ORDER, _SPLIT = 0, 1, 2, 3, 4
+IMAGE_FIELDS = ("images", "label", "view", "azimuth", "item")
+
+
+def demo_split(task):
+    """Fixed split of a task's 50 demos: (pool keys [40], validation keys [10]), each in a fixed order."""
+    keys = np.array([f"demo_{i}" for i in range(N_DEMOS)])
+    perm = np.random.default_rng([_SPLIT, SPLIT_SEED, int(task)]).permutation(N_DEMOS)
+    return list(keys[perm[:POOL_SIZE]]), list(keys[perm[POOL_SIZE:]])
+
+
+def demo_order(seed, task):
+    """Seed's order of the 40 pool demos (positions in the pool list); a training set takes the first n."""
+    return np.random.default_rng([_ORDER, seed, int(task)]).permutation(POOL_SIZE)
+
+
+def sample_azimuths(rng, centre, radius, k):
+    """k stratified azimuths in [centre - radius, centre + radius]: one uniform draw in each of k equal slices."""
+    edges = centre - radius + 2 * radius * np.arange(k) / k
+    return edges + rng.uniform(0, 2 * radius / k, size=k)
+
+
+def test_layout_seed(task, i):
+    """Seed of the cabinet/stove layout for test scene i of a task."""
+    return 1000 * int(task) + int(i)
+
+
+def dataset_dirname(pair, centres, radius):
+    a, b = pair
+    return f"pair{a}-{b}_c{centres[0]:g}-{centres[1]:g}_r{radius:g}"
+
+
+def gl_info():
+    """Vendor and renderer of the current OpenGL context (call after a render)."""
+    try:
+        from OpenGL import GL
+
+        return {k: GL.glGetString(getattr(GL, f"GL_{k.upper()}")).decode() for k in ("vendor", "renderer", "version")}
+    except Exception as e:  # the record is informative only; never fail a build over it
+        return {"vendor": "unknown", "renderer": f"unknown ({e})", "version": "unknown"}
+
+
+class _Rows:
+    """Accumulates rendered images and their labels for one file."""
+
+    def __init__(self):
+        self.images, self.label, self.view, self.azimuth, self.item = [], [], [], [], []
+
+    def add(self, scene, state, azimuths, label, view, item):
+        for az in azimuths:
+            scene.set_camera_azimuth(az)
+            self.images.append(scene.render_state(state))
+            self.label.append(label)
+            self.view.append(view)
+            self.azimuth.append(az)
+            self.item.append(item)
+
+    def arrays(self):
+        return {
+            "images": np.stack(self.images).astype(np.uint8),
+            "label": np.asarray(self.label, dtype=np.int64),
+            "view": np.asarray(self.view, dtype=np.int64),
+            "azimuth": np.asarray(self.azimuth, dtype=np.float32),
+            "item": np.asarray(self.item, dtype=np.int64),
+        }
+
+
+def render_task(job):
+    """Render everything one task contributes to a dataset. Runs in a worker process (own simulator).
+
+    Each random stream (purpose, seed, task, range) is consumed scene by scene in list order, k draws per scene.
+    """
+    import h5py
+
+    task, label, cfg = job["task"], job["label"], job["cfg"]
+    centres, radius = cfg["centres"], cfg["radius"]
+    scene = LiberoScene(task, size=cfg["size"])
+    pool_keys, val_keys = demo_split(task)
+    out = {"pool": {}, "pool_keys": pool_keys, "val_keys": val_keys}
+
+    # Demo first frames: o_0 is rendered from states[0], the state before the first action (libero_scene note 2).
+    # Only states[0] and the scene XML of each demo are read, so the file is read in place rather than staged.
+    with h5py.File(Path(cfg["libero_data"]) / dataset_filename(task), "r") as f:
+        def load_first_frame(key):
+            g = f[f"data/{key}"]
+            scene.load_layout(g.attrs["model_file"])
+            return g["states"][0]
+
+        rows = {s: _Rows() for s in job["seeds"]}
+        rngs = {s: [np.random.default_rng([_POOL, s, int(task), v]) for v in (0, 1)] for s in job["seeds"]}
+        for i, key in enumerate(pool_keys):
+            state = load_first_frame(key)
+            for s in job["seeds"]:
+                for v in (0, 1):
+                    rows[s].add(scene, state, sample_azimuths(rngs[s][v], centres[v], radius, cfg["views"]),
+                                label, v, i)
+        out["pool"] = {s: r.arrays() for s, r in rows.items()}
+
+        if job["val"]:
+            rows = _Rows()
+            rngs = [np.random.default_rng([_VAL, VAL_SEED, int(task), v]) for v in (0, 1)]
+            for i, key in enumerate(val_keys):
+                state = load_first_frame(key)
+                for v in (0, 1):
+                    rows.add(scene, state, sample_azimuths(rngs[v], centres[v], radius, cfg["val_views"]), label, v, i)
+            out["val"] = rows.arrays()
+
+    if job["test"]:
+        rows, states, layouts = _Rows(), [], []
+        rngs = [np.random.default_rng([_TEST, TEST_SEED, int(task), v]) for v in (0, 1)]
+        for i, s0 in enumerate(load_init_states(task)[: cfg["test_scenes"]]):
+            state, layout = scene.start_from_init_state(s0, layout_seed=test_layout_seed(task, i))
+            states.append(state)
+            layouts.append(layout)
+            for v in (0, 1):
+                rows.add(scene, state, sample_azimuths(rngs[v], centres[v], radius, cfg["test_views"]), label, v, i)
+        d = rows.arrays()
+        bodies = sorted(layouts[0])
+        d["scene_state"] = np.stack(states)
+        d["fixture_bodies"] = np.array(bodies)
+        d["fixture_pos"] = np.stack([[lay[b][0] for b in bodies] for lay in layouts])
+        d["fixture_quat"] = np.stack([[lay[b][1] for b in bodies] for lay in layouts])
+        out["test"] = d
+
+    out["gl"] = gl_info()
+    scene.close()
+    return out
+
+
+def _concat(parts):
+    return {k: np.concatenate([p[k] for p in parts]) for k in IMAGE_FIELDS}
+
+
+def _sha256(images):
+    return hashlib.sha256(np.ascontiguousarray(images).tobytes()).hexdigest()
+
+
+def build_dataset(out_dir, pair, centres, radius, seeds, *, size=128, views=4, val_views=8, test_views=8,
+                  test_scenes=50, libero_data=None, workers=1, overwrite=False, log=print):
+    """Render a planner dataset into out_dir (see the module docstring). Files that exist are kept unless overwrite.
+
+    pair = (task A, task B) as task numbers; centres = (c_A, c_B) in degrees; label 0 is task A, view 0 is A's range.
+    One simulator per task; with workers >= 2 the two tasks render in parallel processes.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pair = [int(t) for t in pair]
+    centres = [float(c) for c in centres]
+    if abs(centres[1] - centres[0]) < 2 * radius:
+        raise ValueError(f"ranges overlap: centres {centres}, radius {radius}")
+    cfg = {
+        "pair": pair, "tasks": [task_name(t) for t in pair], "centres": centres, "radius": float(radius),
+        "size": int(size), "views": int(views), "val_views": int(val_views), "test_views": int(test_views),
+        "test_scenes": int(test_scenes), "split_seed": SPLIT_SEED, "val_seed": VAL_SEED, "test_seed": TEST_SEED,
+    }
+    manifest_path = out_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"config": cfg, "files": {}}
+    if manifest["config"] != cfg:
+        raise ValueError(f"{out_dir} holds a dataset with a different configuration:\n"
+                         f"  existing {manifest['config']}\n  requested {cfg}")
+
+    todo_seeds = [int(s) for s in seeds if overwrite or not (out_dir / f"pool_seed{s}.npz").exists()]
+    do_val = overwrite or not (out_dir / "val.npz").exists()
+    do_test = overwrite or not (out_dir / "test.npz").exists()
+    if not (todo_seeds or do_val or do_test):
+        log(f"{out_dir}: all requested files exist")
+        return manifest
+    log(f"{out_dir}: rendering pool seeds {todo_seeds}, val {do_val}, test {do_test}")
+
+    libero_data = Path(libero_data) if libero_data else REPO_ROOT / "data" / "libero"
+    jobs = [{"task": t, "label": label, "seeds": todo_seeds, "val": do_val, "test": do_test,
+             "cfg": {**cfg, "libero_data": str(libero_data)}} for label, t in enumerate(pair)]
+    if workers > 1:
+        with mp.get_context("spawn").Pool(2) as p:
+            res = p.map(render_task, jobs)
+    else:
+        res = [render_task(j) for j in jobs]
+
+    # Never mix renderers (GPU vs. software OpenGL differ by ~1/255 per pixel): one vendor per dataset.
+    vendors = {r["gl"]["vendor"] for r in res} | {f["renderer"]["vendor"] for f in manifest["files"].values()}
+    if len(vendors) > 1:
+        raise RuntimeError(f"renderer vendors differ ({vendors}); build each dataset with one renderer")
+
+    def save(name, d):
+        np.savez_compressed(out_dir / name, **d)
+        manifest["files"][name] = {"rows": int(len(d["label"])), "sha256": _sha256(d["images"]),
+                                   "renderer": res[0]["gl"], "mujoco_gl": os.environ.get("MUJOCO_GL", "")}
+        log(f"  wrote {name}: {len(d['label'])} images")
+
+    for s in todo_seeds:
+        d = _concat([r["pool"][s] for r in res])
+        d["order"] = np.stack([demo_order(s, t) for t in pair])
+        save(f"pool_seed{s}.npz", d)
+    if do_val:
+        save("val.npz", _concat([r["val"] for r in res]))
+    if do_test:
+        d = _concat([r["test"] for r in res])
+        if not np.array_equal(res[0]["test"]["fixture_bodies"], res[1]["test"]["fixture_bodies"]):
+            raise RuntimeError("the two tasks have different fixtures")
+        d["fixture_bodies"] = res[0]["test"]["fixture_bodies"]
+        for k in ("scene_state", "fixture_pos", "fixture_quat"):  # per task: (2, scenes, ...); states differ in size
+            for label, r in enumerate(res):
+                d[f"{k}_{label}"] = r["test"][k]
+        save("test.npz", d)
+
+    manifest["splits"] = {str(t): {"pool": r["pool_keys"], "val": r["val_keys"]} for t, r in zip(pair, res)}
+    manifest_path.write_text(json.dumps(manifest, indent=1))
+    return manifest
+
+
+# ---- loading ------------------------------------------------------------------------
+def load_split(path):
+    """Load one .npz file of a dataset into a dict of arrays."""
+    with np.load(path, allow_pickle=False) as z:
+        return {k: z[k] for k in z.files}
+
+
+def subset(d, idx):
+    return {k: d[k][idx] for k in IMAGE_FIELDS}
+
+
+def training_indices(pool, n, m):
+    """Rows of a pool file that make up the training set with n demos per task, the first m of them minority.
+
+    Returns (row indices, minority flag per row). Majority demos use their own task's range, minority demos the other.
+    """
+    if not 0 <= m <= n <= POOL_SIZE:
+        raise ValueError(f"need 0 <= m <= n <= {POOL_SIZE}, got n={n}, m={m}")
+    idx, minority = [], []
+    for label in (0, 1):
+        chosen = pool["order"][label][:n]
+        for rank, item in enumerate(chosen):
+            is_min = rank < m
+            view = 1 - label if is_min else label
+            rows = np.flatnonzero((pool["label"] == label) & (pool["item"] == item) & (pool["view"] == view))
+            idx.extend(rows)
+            minority.extend([is_min] * len(rows))
+    return np.asarray(idx), np.asarray(minority)
