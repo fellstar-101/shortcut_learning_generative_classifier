@@ -19,6 +19,7 @@ Work in progress.
 | `setup/setup_venv.sh` | creates `.venv` (Python 3.10) with the pinned simulator stack, via uv |
 | `setup/get_libero.sh` | clones LIBERO at the tested commit into `third_party/` |
 | `jobs/smoke_test.sbatch` | the smoke test as a Slurm job on a beehive GPU node |
+| `jobs/lib.sh` | shared job setup: per-job node-local scratch folder, deleted when the job ends (also on time-limit kills) |
 | `requirements-sim.txt` | simulator stack, pinned to versions tested together |
 
 ## Setup
@@ -36,26 +37,54 @@ On a machine without a GPU, render on CPU with `MUJOCO_GL=osmesa python scripts/
 
 ### On beehive (TTIC)
 
-Code, venv and data live in home. Jobs copy their data to node-local `/scratch/$USER` before heavy I/O.
+Code, venv and data live in home. Jobs copy their data to a per-job folder on node-local `/scratch/$USER` and delete
+it when they end (`jobs/lib.sh`).
 
-On the login node:
+Software is installed and data downloaded inside a CPU job, because the cluster docs say not to install on the
+login node; compute nodes have internet. `git clone` and `sbatch` are fine on the login node.
 
-```bash
-git clone https://github.com/fellstar-101/shortcut_learning_generative_classifier.git ~/shortcut_learning_generative_classifier
-cd ~/shortcut_learning_generative_classifier
-bash setup/setup_venv.sh
-bash setup/get_libero.sh
-.venv/bin/python scripts/download_libero.py --tasks 1 2 6 9     # about 2.4 GB
-sbatch jobs/smoke_test.sbatch
-```
-
-The job runs on `dev-gpu` with 1 GPU and writes `slurm-slgc-smoke-<jobid>.out` in the repo folder.
+1. On the login node:
+   ```bash
+   git clone https://github.com/fellstar-101/shortcut_learning_generative_classifier.git ~/shortcut_learning_generative_classifier
+   ```
+   ```bash
+   srun -p cpu --cpus-per-task=4 --time=01:00:00 --pty bash
+   ```
+2. Inside that job, install uv if `command -v uv` prints nothing:
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ```
+   ```bash
+   source $HOME/.local/bin/env
+   ```
+3. Still inside the job, set up and download (about 2.4 GB), then `exit`:
+   ```bash
+   cd ~/shortcut_learning_generative_classifier && bash setup/setup_venv.sh && bash setup/get_libero.sh
+   ```
+   ```bash
+   .venv/bin/python scripts/download_libero.py --tasks 1 2 6 9
+   ```
+4. Back on the login node, submit the smoke test. Check on it with `squeue -u $USER`; its log is
+   `slurm-slgc-smoke-<jobid>.out` in the repo folder.
+   ```bash
+   cd ~/shortcut_learning_generative_classifier && sbatch jobs/smoke_test.sbatch
+   ```
+5. `dev-gpu` is a single node, so after it passes, repeat on a regular GPU node, and on a Blackwell node (g0, g7, g11):
+   ```bash
+   sbatch --partition=gpu jobs/smoke_test.sbatch
+   ```
+   ```bash
+   sbatch --partition=gpu --constraint=blackwell jobs/smoke_test.sbatch
+   ```
+   Check the constraint name in the cluster docs.
 
 Notes:
 - Use Python 3.10, not LIBERO's original 3.8. PyTorch builds for CUDA 12.8+, which the Blackwell nodes need, don't
   exist for 3.8.
 - Don't install LIBERO's own `requirements.txt`: it pins torch 1.11 and won't run on the Blackwell nodes.
 - This repo keeps its own LIBERO config in `.libero_config/`. It never reads or changes `~/.libero/config.yaml`.
+- Jobs on the 8 h partitions get SIGTERM at the time limit and SIGKILL 30 s later. Long training must save
+  checkpoints and resume.
 
 ## What is not in the repo, and why
 
