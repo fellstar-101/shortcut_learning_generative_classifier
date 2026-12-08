@@ -24,6 +24,10 @@
 # (the job stops with an error otherwise). Bowl-spread sweep, pair 2+9, 3 distances x 2 spreads = 6 tasks:
 #   PAIRS="2+9" DISTANCES="20 40 70" SPREADS="2 4" MS="0 1 2 4" SIZES="48 64 84" OUT_ROOT=outputs/spread_sweep \
 #       sbatch --array=0-5 jobs/h1_sweep.sbatch
+# PLANNER=gen trains the generative planner (scripts/train_gen_planner.py) instead of the discriminative one; its runs
+# take much longer, so give the job more time (gpu partition: up to 8 h), e.g. a validation-only pilot:
+#   PLANNER=gen PAIRS="2+9" DISTANCES="40" MS="1" SEEDS="0" TRAIN_ARGS="--steps 30000 --no-test" \
+#       OUT_ROOT=outputs/gen_pilot sbatch --array=0-0 --time=06:00:00 jobs/h1_sweep.sbatch
 # For a quick test of this script (e.g. on CPU), extra arguments can be passed to the two scripts and the output moved:
 #   BUILD_ARGS="--test-scenes 3" TRAIN_ARGS="--steps 100" OUT_ROOT=/tmp/test SLURM_ARRAY_TASK_ID=4 bash jobs/h1_sweep.sbatch
 set -euo pipefail
@@ -37,6 +41,12 @@ SEEDS=(${SEEDS:-0 1 2})
 NS=(${NS:-40})        # training demos per task
 MS=(${MS:-0})         # of which counterexamples
 SIZES=(${SIZES:-84})  # planner input resolution
+PLANNER=${PLANNER:-disc}
+case "$PLANNER" in
+    disc) TRAIN_SCRIPT=scripts/train_planner.py ;;
+    gen) TRAIN_SCRIPT=scripts/train_gen_planner.py ;;
+    *) echo "PLANNER must be disc or gen, not $PLANNER"; exit 1 ;;
+esac
 i=${SLURM_ARRAY_TASK_ID:-0}
 NP=${#PAIRS[@]}; ND=${#DISTANCES[@]}; NSP=${#SPREADS[@]}
 if [ "$i" -ge $((NP * ND * NSP)) ]; then
@@ -51,7 +61,7 @@ CB=$((45 + D / 2))
 NAME=$(python -c "import sys; sys.path.insert(0, 'src'); from slgc.planner_data import dataset_dirname; print(dataset_dirname(($A, $B), ($CA, $CB), 5, $S))")
 OUT="${OUT_ROOT:-outputs/h1_sweep}/$NAME"
 echo "array task $i: pair $A+$B, d=$D (task $A: $((CA - 5))-$((CA + 5)) deg, task $B: $((CB - 5))-$((CB + 5)) deg)," \
-     "bowl spread $S cm -> $OUT"
+     "bowl spread $S cm, planner $PLANNER -> $OUT"
 mkdir -p "$OUT"
 
 # Render (reads only the first state of each demo, so the LIBERO files are read in place, not staged).
@@ -65,8 +75,8 @@ for px in "${SIZES[@]}"; do
         for m in "${MS[@]}"; do
             [ "$m" -le "$n" ] || continue
             for s in "${SEEDS[@]}"; do
-                python scripts/train_planner.py --data "$DATA" --seed "$s" --n "$n" --m "$m" --input-size "$px" \
-                    --out "$OUT/disc_px${px}_n${n}_m${m}_seed$s" ${TRAIN_ARGS:-}
+                python "$TRAIN_SCRIPT" --data "$DATA" --seed "$s" --n "$n" --m "$m" --input-size "$px" \
+                    --out "$OUT/${PLANNER}_px${px}_n${n}_m${m}_seed$s" ${TRAIN_ARGS:-}
             done
         done
     done

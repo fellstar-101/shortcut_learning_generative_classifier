@@ -21,8 +21,10 @@ Work in progress.
 | `src/slgc/planner_data.py` | planner datasets: demo splits, viewpoint sampling, first-frame rendering, counterexample selection |
 | `src/slgc/planner_common.py` | shared by both planners: data loading, image preparation, metrics, model selection |
 | `src/slgc/models.py` | planner networks (ResNet-18 with GroupNorm, from scratch) |
+| `src/slgc/diffusion.py` | generative planner: class-conditional diffusion UNet, classification by denoising error |
 | `scripts/build_planner_data.py` | renders a planner dataset for one task pair and viewpoint configuration |
 | `scripts/train_planner.py` | trains and evaluates the discriminative planner on one configuration (n, m, seed) |
+| `scripts/train_gen_planner.py` | the same for the generative planner (same data, inputs and checkpoint selection) |
 | `scripts/show_planner_data.py` | contact sheet of a dataset's training and test images, as the planners see them |
 | `scripts/summarize_results.py` | table of test metrics over seeds, one row per configuration (standard library only) |
 | `setup/setup_venv.sh` | creates `.venv` (Python 3.10) with the pinned simulator stack, via uv |
@@ -107,8 +109,15 @@ python scripts/build_planner_data.py --pair 2 9 --centres 35 55 --radius 5 --see
 python scripts/train_planner.py --data outputs/planner_data/pair2-9_c35-55_r5 --seed 0 --n 40 --m 0 --out outputs/runs/pair2-9_c35-55_r5/disc_n40_m0_seed0
 ```
 ```bash
+python scripts/train_gen_planner.py --data outputs/planner_data/pair2-9_c35-55_r5 --seed 0 --n 40 --m 0 --out outputs/runs/pair2-9_c35-55_r5/gen_n40_m0_seed0
+```
+```bash
 python scripts/summarize_results.py outputs/runs
 ```
+
+The generative planner needs a GPU in practice: it scores every image under both labels with N noise samples
+(default 100). `--no-test` keeps test images out entirely, for hyperparameter pilots that may look only at
+validation data drawn like the training data.
 
 Training and evaluation images must be rendered on beehive GPUs. Images rendered on CPU (`MUJOCO_GL=osmesa`) differ
 by about 1/255 per pixel; the training script and the summary mark such results "development-only".
@@ -125,7 +134,8 @@ python3 scripts/summarize_results.py outputs/h1_sweep
 
 The default grid is rho = 1 at 84 px. Environment variables widen it (space-separated lists; see the job file):
 `MS="0 1 2 4" SIZES="48 64 84" sbatch jobs/h1_sweep.sbatch`. `PAIRS`, `DISTANCES` and `SPREADS` change the datasets;
-the array then has to match the grid (pairs x distances x spreads). The bowl-spread sweep (pair 2+9, 3 distances x
+the array then has to match the grid (pairs x distances x spreads). `PLANNER=gen` runs the generative planner
+instead (give the job more time with `--time`; see the job file). The bowl-spread sweep (pair 2+9, 3 distances x
 2 spreads):
 
 ```bash

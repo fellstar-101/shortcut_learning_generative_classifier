@@ -42,8 +42,12 @@ def main():
             r = json.loads(p.read_text())
             r["_path"] = str(p.parent)
             runs.append(r)
+    no_test = [r["_path"] for r in runs if r.get("test") is None]
+    if no_test:
+        print(f"skipping {len(no_test)} runs without test results (validation-only pilots)", file=sys.stderr)
+    runs = [r for r in runs if r.get("test") is not None]
     if not runs:
-        sys.exit(f"no results.json under {[str(r) for r in args.roots]}")
+        sys.exit(f"no results.json with test results under {[str(r) for r in args.roots]}")
 
     groups = defaultdict(list)
     for r in runs:

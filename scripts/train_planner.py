@@ -30,8 +30,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from slgc.planner_common import (  # noqa: E402
-    CANDIDATES, candidate_steps, cell_metrics, load_run_data, majority_split, practitioner_splits, prepare_images,
-    select_candidates, summarize_values, torch_device,
+    CANDIDATES, candidate_steps, cell_metrics, load_run_data, prepare_images, selection_summary, torch_device,
 )
 
 
@@ -149,28 +148,12 @@ def main():
     # ---- selection, from the logged outputs at the candidate checkpoints ----
     steps_logged = np.array(logged["step"])
     val_d, test_d = np.stack(logged["val"]), np.stack(logged["test"])
-    ci = np.array([int(np.flatnonzero(steps_logged == c)[0]) for c in cands])
-    val_correct = (val_d[ci] > 0) == (val["label"] == 1)[None]
-    test_at = [cell_metrics(test_d[i] > 0, test["label"], test["view"], tasks, rho=rho) for i in ci]
-    n_val_demos = int(val["item"].max()) + 1
-
-    major = int(select_candidates(val_correct, val, majority_split(n_val_demos))[0])
-    splits = practitioner_splits(args.seed, args.n, args.m, n_val_demos)
-    prac = select_candidates(val_correct, val, splits)
-    chosen = [test_at[i] for i in prac]
-    practitioner = {
-        "n_splits": int(len(splits)), "p_counterexample": args.m / args.n,
-        "frac_splits_with_counterexample": float(splits.any(axis=(1, 2)).mean()),
-        "chosen_step_counts": {str(cands[i]): int((prac == i).sum()) for i in range(len(cands)) if (prac == i).any()},
-        "test_conflict_acc": summarize_values([c["conflict_acc"] for c in chosen]),
-        "test_majority_acc": summarize_values([c["majority_acc"] for c in chosen]),
-        "test_cells": {k: float(np.mean([c["cells"][k]["acc"] for c in chosen])) for k in chosen[0]["cells"]},
-    }
-    test_m = test_at[major]
+    sel = selection_summary(val_d, test_d, steps_logged, cands, val, test, tasks, rho, args.seed, args.n, args.m)
+    test_m, practitioner = sel["test"], sel["practitioner"]
     elapsed = time.time() - t_start
-    print(f"majority-only selection: step {cands[major]}; test majority {test_m['majority_acc']:.3f}, conflict "
+    print(f"majority-only selection: step {sel['selected_step']}; test majority {test_m['majority_acc']:.3f}, conflict "
           f"{test_m['conflict_acc']:.3f} (" + ", ".join(f"{k} {c['acc']:.3f}" for k, c in test_m["cells"].items())
-          + f"). Practitioner (mean over {len(splits)} splits): conflict "
+          + f"). Practitioner (mean over {practitioner['n_splits']} splits): conflict "
           f"{practitioner['test_conflict_acc']['mean']:.3f} +- {practitioner['test_conflict_acc']['std']:.3f}; "
           f"{elapsed:.0f}s", flush=True)
 
@@ -180,8 +163,8 @@ def main():
         "train_rows": int(n_train), "train_minority_rows": int(train["minority"].sum()),
         "hparams": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
         "selection": {"candidate_steps": cands, "tie_break": "latest", "main_rule": "majority_only"},
-        "selected_step": cands[major],
-        "val": {"majority_acc": float(val_correct[major][own_val].mean())},
+        "selected_step": sel["selected_step"],
+        "val": {"majority_acc": sel["val_majority_acc"]},
         "test": test_m,
         "practitioner": practitioner,
         "history": history,

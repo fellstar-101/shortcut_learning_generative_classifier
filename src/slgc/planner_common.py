@@ -159,6 +159,58 @@ def select_candidates(val_correct, val, splits):
     return k - 1 - np.argmax(n_correct[:, ::-1], axis=1)  # argmax over reversed order = latest among ties
 
 
+def selection_choices(val_d, steps_logged, cands, val, seed, n, m):
+    """Which candidate each selection rule picks, from validation score differences (> 0 means task B) alone.
+
+    Returns {"ci": row of each candidate in val_d, "val_correct": (K, N) bool, "major": index into cands of the main
+    (majority-only) choice, "prac": (S,) the practitioner choice per simulated split, "splits": the splits}.
+    """
+    steps_logged = np.asarray(steps_logged)
+    ci = np.array([int(np.flatnonzero(steps_logged == c)[0]) for c in cands])
+    val_correct = (val_d[ci] > 0) == (val["label"] == 1)[None]
+    n_val_demos = int(val["item"].max()) + 1
+    major = int(select_candidates(val_correct, val, majority_split(n_val_demos))[0])
+    splits = practitioner_splits(seed, n, m, n_val_demos)
+    return {"ci": ci, "val_correct": val_correct, "major": major,
+            "prac": select_candidates(val_correct, val, splits), "splits": splits}
+
+
+def needed_candidates(choices):
+    """Indices (into cands) of the candidates some rule picks: the only ones whose test scores are used."""
+    return sorted({choices["major"], *(int(i) for i in choices["prac"])})
+
+
+def selection_summary(val_d, test_d, steps_logged, cands, val, test, tasks, rho, seed, n, m):
+    """Both checkpoint selections from logged score differences (> 0 means task B), identical for both planners.
+
+    val_d, test_d: (logged steps, images) score differences. test_d may be None (validation only); only its rows at
+    needed_candidates are read, so the others may be left unscored (NaN). Returns {"major": index into cands of the main
+    (majority-only) choice, "selected_step", "val_majority_acc", "test": test cell metrics at that choice (None without
+    test_d), "practitioner": the simulated practitioner selections}.
+    """
+    ch = selection_choices(val_d, steps_logged, cands, val, seed, n, m)
+    major, prac, splits, val_correct = ch["major"], ch["prac"], ch["splits"], ch["val_correct"]
+    practitioner = {
+        "n_splits": int(len(splits)), "p_counterexample": m / n,
+        "frac_splits_with_counterexample": float(splits.any(axis=(1, 2)).mean()),
+        "chosen_step_counts": {str(cands[i]): int((prac == i).sum()) for i in range(len(cands)) if (prac == i).any()},
+    }
+    test_m = None
+    if test_d is not None:
+        test_at = {i: cell_metrics(test_d[ch["ci"][i]] > 0, test["label"], test["view"], tasks, rho=rho)
+                   for i in needed_candidates(ch)}
+        chosen = [test_at[int(i)] for i in prac]
+        practitioner.update({
+            "test_conflict_acc": summarize_values([c["conflict_acc"] for c in chosen]),
+            "test_majority_acc": summarize_values([c["majority_acc"] for c in chosen]),
+            "test_cells": {k: float(np.mean([c["cells"][k]["acc"] for c in chosen])) for k in chosen[0]["cells"]},
+        })
+        test_m = test_at[major]
+    own_val = val["label"] == val["view"]
+    return {"major": major, "selected_step": cands[major], "val_majority_acc": float(val_correct[major][own_val].mean()),
+            "test": test_m, "practitioner": practitioner}
+
+
 def summarize_values(x):
     x = np.asarray(x, dtype=float)
     return {"mean": float(x.mean()), "std": float(x.std()), "q05": float(np.quantile(x, 0.05)),
