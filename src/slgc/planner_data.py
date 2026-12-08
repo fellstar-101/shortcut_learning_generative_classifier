@@ -26,6 +26,14 @@ Every image file holds images (N, H, W, 3) uint8 (upright), label (N,) 0 = task 
 0 = A's range / 1 = B's range, azimuth (N,) degrees, and item (N,): the demo's position in the pool or validation
 list, or the start-state index. A row with label != view is a conflict (minority-type) image.
 
+Bowl spread (optional, s > 0): every scene's target bowl is moved from where LIBERO put it by an offset drawn
+uniformly from a disc of radius s in the table plane, the same for all of the scene's views and both ranges, and for
+every training seed (a scene is a scene). Nothing else moves. The offset is s times a unit-disc draw keyed by (scene
+kind, task, item), so datasets with different s show the same scenes, scaled. A draw that would make the bowl touch
+anything but its support is redrawn (LiberoScene.shift_target); redraws are counted in the manifest. With s = 0 the
+dataset is exactly the unspread one (same files, same directory name). Image files of spread datasets also hold
+bowl_offset (2, items, 2) in metres, per task and item, and test.npz's scene states include the move.
+
 Viewpoints within a range are stratified: k views of one scene fall one in each of k equal slices of the range, at a
 uniform position within the slice. Each view is still uniform over the range, and a scene's views are spread out.
 Random streams are keyed by (purpose, seed, task, range), so files built in different calls, or with a different
@@ -48,6 +56,8 @@ VAL_SEED, TEST_SEED = 10_000, 20_000  # fixed: validation and test viewpoints ar
 # Purposes, the first word of every random stream's key. They must differ: numpy pads short keys with zeros, so
 # [0, t] and [0, t, 0, 0] would be the same stream.
 _POOL, _VAL, _TEST, _ORDER, _SPLIT = 0, 1, 2, 3, 4
+_SPREAD = 6  # 5 is planner_common's practitioner splits
+MAX_REDRAWS = 1000
 IMAGE_FIELDS = ("images", "label", "view", "azimuth", "item")
 
 
@@ -74,9 +84,32 @@ def test_layout_seed(task, i):
     return 1000 * int(task) + int(i)
 
 
-def dataset_dirname(pair, centres, radius):
+def dataset_dirname(pair, centres, radius, spread_cm=0.0):
     a, b = pair
-    return f"pair{a}-{b}_c{centres[0]:g}-{centres[1]:g}_r{radius:g}"
+    name = f"pair{a}-{b}_c{centres[0]:g}-{centres[1]:g}_r{radius:g}"
+    return name + (f"_s{spread_cm:g}" if spread_cm else "")
+
+
+def unit_disc(rng):
+    """One point uniform in the unit disc."""
+    u = rng.random(2)
+    return np.sqrt(u[0]) * np.array([np.cos(2 * np.pi * u[1]), np.sin(2 * np.pi * u[1])])
+
+
+def place_bowl(scene, state, spread_cm, kind, task, item):
+    """Move the scene's target bowl by its spread offset. Returns (state, offset in m, number of redraws).
+
+    kind: 0 = pool demo, 1 = validation demo, 2 = test scene; item = its index in that list.
+    """
+    if not spread_cm:
+        return state, np.zeros(2), 0
+    rng = np.random.default_rng([_SPREAD, int(kind), int(task), int(item)])
+    for k in range(MAX_REDRAWS):
+        offset = spread_cm / 100 * unit_disc(rng)
+        moved = scene.shift_target(state, offset)
+        if moved is not None:
+            return moved, offset, k
+    raise RuntimeError(f"no free bowl position within {spread_cm} cm (task {task}, kind {kind}, item {item})")
 
 
 def gl_info():
@@ -122,10 +155,16 @@ def render_task(job):
     import h5py
 
     task, label, cfg = job["task"], job["label"], job["cfg"]
-    centres, radius = cfg["centres"], cfg["radius"]
+    centres, radius, spread = cfg["centres"], cfg["radius"], cfg.get("spread_cm", 0.0)
     scene = LiberoScene(task, size=cfg["size"])
     pool_keys, val_keys = demo_split(task)
-    out = {"pool": {}, "pool_keys": pool_keys, "val_keys": val_keys}
+    out = {"pool": {}, "pool_keys": pool_keys, "val_keys": val_keys, "offsets": {}, "redraws": {}}
+
+    def place(state, kind, item):
+        state, offset, redraws = place_bowl(scene, state, spread, kind, task, item)
+        out["offsets"].setdefault(kind, []).append(offset)
+        out["redraws"][kind] = out["redraws"].get(kind, 0) + redraws
+        return state
 
     # Demo first frames: o_0 is rendered from states[0], the state before the first action (libero_scene note 2).
     # Only states[0] and the scene XML of each demo are read, so the file is read in place rather than staged.
@@ -138,7 +177,7 @@ def render_task(job):
         rows = {s: _Rows() for s in job["seeds"]}
         rngs = {s: [np.random.default_rng([_POOL, s, int(task), v]) for v in (0, 1)] for s in job["seeds"]}
         for i, key in enumerate(pool_keys):
-            state = load_first_frame(key)
+            state = place(load_first_frame(key), 0, i)
             for s in job["seeds"]:
                 for v in (0, 1):
                     rows[s].add(scene, state, sample_azimuths(rngs[s][v], centres[v], radius, cfg["views"]),
@@ -149,7 +188,7 @@ def render_task(job):
             rows = _Rows()
             rngs = [np.random.default_rng([_VAL, VAL_SEED, int(task), v]) for v in (0, 1)]
             for i, key in enumerate(val_keys):
-                state = load_first_frame(key)
+                state = place(load_first_frame(key), 1, i)
                 for v in (0, 1):
                     rows.add(scene, state, sample_azimuths(rngs[v], centres[v], radius, cfg["val_views"]), label, v, i)
             out["val"] = rows.arrays()
@@ -159,6 +198,7 @@ def render_task(job):
         rngs = [np.random.default_rng([_TEST, TEST_SEED, int(task), v]) for v in (0, 1)]
         for i, s0 in enumerate(load_init_states(task)[: cfg["test_scenes"]]):
             state, layout = scene.start_from_init_state(s0, layout_seed=test_layout_seed(task, i))
+            state = place(state, 2, i)
             states.append(state)
             layouts.append(layout)
             for v in (0, 1):
@@ -184,11 +224,12 @@ def _sha256(images):
     return hashlib.sha256(np.ascontiguousarray(images).tobytes()).hexdigest()
 
 
-def build_dataset(out_dir, pair, centres, radius, seeds, *, size=128, views=4, val_views=8, test_views=8,
-                  test_scenes=50, libero_data=None, workers=1, overwrite=False, log=print):
+def build_dataset(out_dir, pair, centres, radius, seeds, *, spread_cm=0.0, size=128, views=4, val_views=8,
+                  test_views=8, test_scenes=50, libero_data=None, workers=1, overwrite=False, log=print):
     """Render a planner dataset into out_dir (see the module docstring). Files that exist are kept unless overwrite.
 
-    pair = (task A, task B) as task numbers; centres = (c_A, c_B) in degrees; label 0 is task A, view 0 is A's range.
+    pair = (task A, task B) as task numbers; centres = (c_A, c_B) in degrees; label 0 is task A, view 0 is A's range;
+    spread_cm = radius s of the bowl spread in cm (0 = LIBERO's positions).
     One simulator per task; with workers >= 2 the two tasks render in parallel processes.
     """
     out_dir = Path(out_dir)
@@ -202,6 +243,8 @@ def build_dataset(out_dir, pair, centres, radius, seeds, *, size=128, views=4, v
         "size": int(size), "views": int(views), "val_views": int(val_views), "test_views": int(test_views),
         "test_scenes": int(test_scenes), "split_seed": SPLIT_SEED, "val_seed": VAL_SEED, "test_seed": TEST_SEED,
     }
+    if spread_cm:  # only when used, so unspread datasets keep their configuration
+        cfg["spread_cm"] = float(spread_cm)
     manifest_path = out_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"config": cfg, "files": {}}
     if manifest["config"] != cfg:
@@ -236,14 +279,19 @@ def build_dataset(out_dir, pair, centres, radius, seeds, *, size=128, views=4, v
                                    "renderer": res[0]["gl"], "mujoco_gl": os.environ.get("MUJOCO_GL", "")}
         log(f"  wrote {name}: {len(d['label'])} images")
 
+    def offsets(d, kind):
+        if spread_cm:
+            d["bowl_offset"] = np.stack([np.stack(r["offsets"][kind]) for r in res])
+        return d
+
     for s in todo_seeds:
-        d = _concat([r["pool"][s] for r in res])
+        d = offsets(_concat([r["pool"][s] for r in res]), 0)
         d["order"] = np.stack([demo_order(s, t) for t in pair])
         save(f"pool_seed{s}.npz", d)
     if do_val:
-        save("val.npz", _concat([r["val"] for r in res]))
+        save("val.npz", offsets(_concat([r["val"] for r in res]), 1))
     if do_test:
-        d = _concat([r["test"] for r in res])
+        d = offsets(_concat([r["test"] for r in res]), 2)
         if not np.array_equal(res[0]["test"]["fixture_bodies"], res[1]["test"]["fixture_bodies"]):
             raise RuntimeError("the two tasks have different fixtures")
         d["fixture_bodies"] = res[0]["test"]["fixture_bodies"]
@@ -253,6 +301,13 @@ def build_dataset(out_dir, pair, centres, radius, seeds, *, size=128, views=4, v
         save("test.npz", d)
 
     manifest["splits"] = {str(t): {"pool": r["pool_keys"], "val": r["val_keys"]} for t, r in zip(pair, res)}
+    if spread_cm:
+        names = {0: "pool", 1: "val", 2: "test"}
+        redraws = manifest.setdefault("bowl_redraws", {})
+        for t, r in zip(pair, res):
+            redraws.setdefault(str(t), {}).update({names[k]: v for k, v in r["redraws"].items()})
+        log("  bowl redraws (positions that would touch another object): "
+            + "; ".join(f"task {t}: {v}" for t, v in redraws.items()))
     manifest_path.write_text(json.dumps(manifest, indent=1))
     return manifest
 

@@ -185,6 +185,8 @@ class LiberoScene:
         self._distractor_joints = [
             next(j for j in m.joint_names if j.startswith(name)) for name in self.distractors
         ]
+        self._target_joint = next(j for j in m.joint_names if j.startswith(self.target + "_"))
+        self._target_geoms = set(self.body_geom_ids(self.target + "_").tolist())
         self._body_pos0, self._body_quat0 = m.body_pos.copy(), m.body_quat.copy()
 
         self._cam = m.camera_name2id(camera)
@@ -265,6 +267,48 @@ class LiberoScene:
         if rgba is not None:
             m.mat_rgba[self._table_mats] = np.asarray(rgba, dtype=float)
             m.mat_texid[self._table_mats] = -1
+
+    def target_contacts(self):
+        """{body name: deepest contact distance (m, negative = penetration)} for the target bowl, current sim state."""
+        m, d = self.sim.model, self.sim.data
+        out = {}
+        for i in range(d.ncon):
+            c = d.contact[i]
+            g1, g2 = int(c.geom1), int(c.geom2)
+            if (g1 in self._target_geoms) == (g2 in self._target_geoms):
+                continue
+            other = m.body_id2name(m.geom_bodyid[g2 if g1 in self._target_geoms else g1])
+            out[other] = min(out.get(other, np.inf), float(c.dist))
+        return out
+
+    def shift_target(self, state, dxy, tol=5e-4):
+        """The flattened state with the target bowl moved by dxy (m) in the table plane, or None if it would not rest
+        the same way there.
+
+        Height and orientation are kept, and no physics is run, so the result is valid only where the bowl sits on the
+        same flat surface: the moved bowl must touch exactly the bodies it touched before (its support; not touching
+        them would mean it floats) and may not sink deeper into them (beyond tol). Checked with the distractor bowl removed, as in every scene we use.
+        (Dec 8 check: on the table and on the stove top, a bowl moved this way stays put, to < 0.1 mm, over 20
+        control steps.)
+        """
+        self.set_state(state)
+        before = self.target_contacts()
+        self.set_state(state, hide_distractors=False)
+        q = self.sim.data.get_joint_qpos(self._target_joint).copy()
+        q[:2] += np.asarray(dxy, dtype=float)
+        self.sim.data.set_joint_qpos(self._target_joint, q)
+        self.sim.forward()
+        new_state = self.sim.get_state().flatten()
+        self.set_state(new_state)
+        after = self.target_contacts()
+        if set(after) != set(before) or any(after[b] < before[b] - tol for b in after):
+            return None
+        return new_state
+
+    def target_xy(self, state):
+        """Table-plane position (m) of the target bowl in a flattened state."""
+        self.set_state(state)
+        return self.sim.data.get_joint_qpos(self._target_joint)[:2].copy()
 
     # ---- rendering ------------------------------------------------------------------
     def set_state(self, state, hide_distractors=True):

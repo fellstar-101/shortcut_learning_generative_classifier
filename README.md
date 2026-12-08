@@ -28,7 +28,7 @@ Work in progress.
 | `setup/setup_venv.sh` | creates `.venv` (Python 3.10) with the pinned simulator stack, via uv |
 | `setup/get_libero.sh` | clones LIBERO at the tested commit into `third_party/` |
 | `jobs/smoke_test.sbatch` | the smoke test as a Slurm job on a beehive GPU node |
-| `jobs/h1_sweep.sbatch` | H1 check (rho = 1) over two task pairs and four viewpoint distances, as a Slurm array job |
+| `jobs/h1_sweep.sbatch` | Planner sweep as a Slurm array job: by default the H1 check over two task pairs and four viewpoint distances; pairs, distances, bowl spreads, counterexamples and resolutions can be changed |
 | `jobs/lib.sh` | shared job setup: per-job node-local scratch folder, deleted when the job ends (also on time-limit kills) |
 | `requirements-sim.txt` | simulator stack, pinned to versions tested together |
 | `requirements-train.txt` | PyTorch, installed into the same venv (`setup_venv.sh --train`) |
@@ -96,7 +96,8 @@ login node; compute nodes have internet. `git clone` and `sbatch` are fine on th
 #### Planner experiments
 
 A planner dataset is one task pair with one viewpoint range per task. Its training set is n demos per task, m of them
-counterexamples rendered from the other task's range (rho = 1 - m/n). See the docstring of
+counterexamples rendered from the other task's range (rho = 1 - m/n). Optionally (`--spread S`), each scene's bowl is
+moved from LIBERO's position by up to S cm (uniform in a disc; nothing else moves). See the docstring of
 `src/slgc/planner_data.py` for the splits and file layout.
 
 ```bash
@@ -123,7 +124,13 @@ python3 scripts/summarize_results.py outputs/h1_sweep
 ```
 
 The default grid is rho = 1 at 84 px. Environment variables widen it (space-separated lists; see the job file):
-`MS="0 1 2 4" SIZES="48 64 84" sbatch jobs/h1_sweep.sbatch`.
+`MS="0 1 2 4" SIZES="48 64 84" sbatch jobs/h1_sweep.sbatch`. `PAIRS`, `DISTANCES` and `SPREADS` change the datasets;
+the array then has to match the grid (pairs x distances x spreads). The bowl-spread sweep (pair 2+9, 3 distances x
+2 spreads):
+
+```bash
+PAIRS="2+9" DISTANCES="20 40 70" SPREADS="2 4" MS="0 1 2 4" SIZES="48 64 84" OUT_ROOT=outputs/spread_sweep sbatch --array=0-5 jobs/h1_sweep.sbatch
+```
 
 #### Private repo access (deploy key)
 

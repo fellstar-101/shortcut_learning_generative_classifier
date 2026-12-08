@@ -7,8 +7,8 @@
 #SBATCH --time=02:00:00
 #SBATCH --array=0-7
 #SBATCH --output=slurm-%x-%A_%a.out
-# H1 sanity sweep at rho = 1 (no counterexamples): does the discriminative planner follow the viewpoint cue on
-# conflict scenes? Task pairs 2+3 and 2+9; distance between the two viewpoint ranges d = 10, 20, 40, 70 deg (centres
+# Planner sweep. Default: the H1 sanity check at rho = 1 (no counterexamples): does the discriminative planner follow
+# the viewpoint cue on conflict scenes? Task pairs 2+3 and 2+9; distance between the two viewpoint ranges d = 10, 20, 40, 70 deg (centres
 # 45 -+ d/2, radius 5, task 2 in the lower range); n = 40 demos per task; seeds 0-2.
 # Each array task renders one dataset on the GPU (EGL) into node-local scratch, then trains the three seeds.
 #
@@ -19,31 +19,44 @@
 #   MS="0 1 2 4" SIZES="48 64 84" sbatch jobs/h1_sweep.sbatch
 # Results: outputs/h1_sweep/<dataset>/disc_px<size>_n<n>_m<m>_seed<s>/results.json. Summary table:
 #   python3 scripts/summarize_results.py outputs/h1_sweep
+# The datasets themselves can be changed too: PAIRS (as A+B), DISTANCES and SPREADS (bowl spread radius s in cm,
+# 0 = LIBERO's positions). The array index runs over pair x distance x spread, so --array must match the grid size
+# (the job stops with an error otherwise). Bowl-spread sweep, pair 2+9, 3 distances x 2 spreads = 6 tasks:
+#   PAIRS="2+9" DISTANCES="20 40 70" SPREADS="2 4" MS="0 1 2 4" SIZES="48 64 84" OUT_ROOT=outputs/spread_sweep \
+#       sbatch --array=0-5 jobs/h1_sweep.sbatch
 # For a quick test of this script (e.g. on CPU), extra arguments can be passed to the two scripts and the output moved:
 #   BUILD_ARGS="--test-scenes 3" TRAIN_ARGS="--steps 100" OUT_ROOT=/tmp/test SLURM_ARRAY_TASK_ID=4 bash jobs/h1_sweep.sbatch
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
 source jobs/lib.sh
 
-PAIRS=("2 3" "2 9")
-DISTANCES=(10 20 40 70)
+PAIRS=(${PAIRS:-2+3 2+9})
+DISTANCES=(${DISTANCES:-10 20 40 70})
+SPREADS=(${SPREADS:-0})  # bowl spread radius (cm)
 SEEDS=(${SEEDS:-0 1 2})
 NS=(${NS:-40})        # training demos per task
 MS=(${MS:-0})         # of which counterexamples
 SIZES=(${SIZES:-84})  # planner input resolution
 i=${SLURM_ARRAY_TASK_ID:-0}
-read -r A B <<< "${PAIRS[$((i / ${#DISTANCES[@]}))]}"
-D=${DISTANCES[$((i % ${#DISTANCES[@]}))]}
+NP=${#PAIRS[@]}; ND=${#DISTANCES[@]}; NSP=${#SPREADS[@]}
+if [ "$i" -ge $((NP * ND * NSP)) ]; then
+    echo "array task $i is outside the grid of $NP pairs x $ND distances x $NSP spreads (use --array=0-$((NP * ND * NSP - 1)))"
+    exit 1
+fi
+read -r A B <<< "${PAIRS[$((i / (ND * NSP)))]/+/ }"
+D=${DISTANCES[$(((i / NSP) % ND))]}
+S=${SPREADS[$((i % NSP))]}
 CA=$((45 - D / 2))
 CB=$((45 + D / 2))
-NAME=$(python -c "import sys; sys.path.insert(0, 'src'); from slgc.planner_data import dataset_dirname; print(dataset_dirname(($A, $B), ($CA, $CB), 5))")
+NAME=$(python -c "import sys; sys.path.insert(0, 'src'); from slgc.planner_data import dataset_dirname; print(dataset_dirname(($A, $B), ($CA, $CB), 5, $S))")
 OUT="${OUT_ROOT:-outputs/h1_sweep}/$NAME"
-echo "array task $i: pair $A+$B, d=$D (task $A: $((CA - 5))-$((CA + 5)) deg, task $B: $((CB - 5))-$((CB + 5)) deg) -> $OUT"
+echo "array task $i: pair $A+$B, d=$D (task $A: $((CA - 5))-$((CA + 5)) deg, task $B: $((CB - 5))-$((CB + 5)) deg)," \
+     "bowl spread $S cm -> $OUT"
 mkdir -p "$OUT"
 
 # Render (reads only the first state of each demo, so the LIBERO files are read in place, not staged).
-python scripts/build_planner_data.py --pair "$A" "$B" --centres "$CA" "$CB" --radius 5 --seeds "${SEEDS[@]}" \
-    --out-root "$JOB_SCRATCH/planner_data" ${BUILD_ARGS:-}
+python scripts/build_planner_data.py --pair "$A" "$B" --centres "$CA" "$CB" --radius 5 --spread "$S" \
+    --seeds "${SEEDS[@]}" --out-root "$JOB_SCRATCH/planner_data" ${BUILD_ARGS:-}
 DATA="$JOB_SCRATCH/planner_data/$NAME"
 cp "$DATA/manifest.json" "$OUT/"
 

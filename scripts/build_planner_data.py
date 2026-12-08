@@ -1,11 +1,13 @@
 """Render a planner dataset (first frames from controlled viewpoints) for one task pair and viewpoint configuration.
 
-Writes <out-root>/pair{A}-{B}_c{cA}-{cB}_r{r}/ with pool_seed{s}.npz (one per seed), val.npz, test.npz and
+Writes <out-root>/pair{A}-{B}_c{cA}-{cB}_r{r}[_s{s}]/ with pool_seed{s}.npz (one per seed), val.npz, test.npz and
 manifest.json; see src/slgc/planner_data.py. Files that already exist are kept, so adding seeds later only renders
 the new ones.
 
 Example (task 2 from 30-40 deg, task 9 from 50-60 deg, seeds 0-2):
     python scripts/build_planner_data.py --pair 2 9 --centres 35 55 --radius 5 --seeds 0 1 2
+The same with each scene's bowl moved by up to 4 cm from LIBERO's position (uniform in a disc):
+    python scripts/build_planner_data.py --pair 2 9 --centres 35 55 --radius 5 --spread 4 --seeds 0 1 2
 
 Training and evaluation images must come from beehive GPUs (EGL). CPU rendering (MUJOCO_GL=osmesa) differs by about
 1/255 per pixel and is for development only; the training script marks such results as development-only.
@@ -28,6 +30,8 @@ def main():
     ap.add_argument("--centres", type=float, nargs=2, required=True, metavar=("CA", "CB"),
                     help="azimuth range centres (deg) for task A and task B")
     ap.add_argument("--radius", type=float, default=5.0, help="half-width of each range (deg)")
+    ap.add_argument("--spread", type=float, default=0.0,
+                    help="radius s (cm) of the disc each scene's bowl is moved within (0 = LIBERO's positions)")
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     ap.add_argument("--views", type=int, default=4, help="views per training demo (Xing et al.: 4)")
     ap.add_argument("--val-views", type=int, default=8, help="views per validation demo and range")
@@ -40,9 +44,10 @@ def main():
     ap.add_argument("--overwrite", action="store_true")
     args = ap.parse_args()
 
-    out = args.out_root / dataset_dirname(args.pair, args.centres, args.radius)
+    out = args.out_root / dataset_dirname(args.pair, args.centres, args.radius, args.spread)
     t0 = time.time()
-    build_dataset(out, args.pair, args.centres, args.radius, args.seeds, size=args.size, views=args.views,
+    build_dataset(out, args.pair, args.centres, args.radius, args.seeds, spread_cm=args.spread, size=args.size,
+                  views=args.views,
                   val_views=args.val_views, test_views=args.test_views, test_scenes=args.test_scenes,
                   libero_data=args.libero_data, workers=args.workers, overwrite=args.overwrite,
                   log=lambda s: print(s, flush=True))
