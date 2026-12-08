@@ -19,6 +19,8 @@
 #   MS="0 1 2 4" SIZES="48 64 84" sbatch jobs/h1_sweep.sbatch
 # Results: outputs/h1_sweep/<dataset>/disc_px<size>_n<n>_m<m>_seed<s>/results.json. Summary table:
 #   python3 scripts/summarize_results.py outputs/h1_sweep
+# For a quick test of this script (e.g. on CPU), extra arguments can be passed to the two scripts and the output moved:
+#   BUILD_ARGS="--test-scenes 3" TRAIN_ARGS="--steps 100" OUT_ROOT=/tmp/test SLURM_ARRAY_TASK_ID=4 bash jobs/h1_sweep.sbatch
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
 source jobs/lib.sh
@@ -35,16 +37,15 @@ D=${DISTANCES[$((i % ${#DISTANCES[@]}))]}
 CA=$((45 - D / 2))
 CB=$((45 + D / 2))
 NAME=$(python -c "import sys; sys.path.insert(0, 'src'); from slgc.planner_data import dataset_dirname; print(dataset_dirname(($A, $B), ($CA, $CB), 5))")
-OUT="outputs/h1_sweep/$NAME"
+OUT="${OUT_ROOT:-outputs/h1_sweep}/$NAME"
 echo "array task $i: pair $A+$B, d=$D (task $A: $((CA - 5))-$((CA + 5)) deg, task $B: $((CB - 5))-$((CB + 5)) deg) -> $OUT"
 mkdir -p "$OUT"
 
 # Render (reads only the first state of each demo, so the LIBERO files are read in place, not staged).
 python scripts/build_planner_data.py --pair "$A" "$B" --centres "$CA" "$CB" --radius 5 --seeds "${SEEDS[@]}" \
-    --out-root "$JOB_SCRATCH/planner_data"
+    --out-root "$JOB_SCRATCH/planner_data" ${BUILD_ARGS:-}
 DATA="$JOB_SCRATCH/planner_data/$NAME"
 cp "$DATA/manifest.json" "$OUT/"
-python scripts/show_planner_data.py --data "$DATA" --seed 0 --n 40 --m 0 --out "$OUT/sheet_seed0.png"
 
 for px in "${SIZES[@]}"; do
     for n in "${NS[@]}"; do
@@ -52,8 +53,12 @@ for px in "${SIZES[@]}"; do
             [ "$m" -le "$n" ] || continue
             for s in "${SEEDS[@]}"; do
                 python scripts/train_planner.py --data "$DATA" --seed "$s" --n "$n" --m "$m" --input-size "$px" \
-                    --out "$OUT/disc_px${px}_n${n}_m${m}_seed$s"
+                    --out "$OUT/disc_px${px}_n${n}_m${m}_seed$s" ${TRAIN_ARGS:-}
             done
         done
     done
 done
+
+# Contact sheet of the images as the planners see them (diagnostic only: never let it fail the job).
+python scripts/show_planner_data.py --data "$DATA" --seed "${SEEDS[0]}" --n "${NS[-1]}" --m "${MS[-1]}" \
+    --input-size "${SIZES[0]}" --out "$OUT/sheet.png" || echo "WARNING: contact sheet failed (results are unaffected)"

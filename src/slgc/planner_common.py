@@ -68,6 +68,9 @@ def prepare_images(images, size, device=None, chunk=512):
     import torch
     import torch.nn.functional as F
 
+    if len(images) == 0:
+        x = torch.zeros((0, 3, size, size))
+        return x.to(device) if device is not None else x
     out = []
     for i in range(0, len(images), chunk):
         x = torch.from_numpy(np.ascontiguousarray(images[i:i + chunk])).permute(0, 3, 1, 2).float().div_(255)
