@@ -181,6 +181,9 @@ Small results (metrics tables, figures) are committed.
 ## Gotchas found during setup
 
 - **MuJoCo version.** MuJoCo 3.x breaks robosuite 1.4.0, with an assertion in `get_joint_qpos_addr`. Use 2.3.7.
+- **robosuite's log file.** robosuite 1.4.0 opens `/tmp/robosuite.log` when imported. On shared cluster nodes
+  another user's file is often there, and the import fails with `PermissionError`. `setup/setup_venv.sh` switches
+  file logging off in the installed `robosuite/macros.py`; a `macros_private.py` would not help.
 - **Importing LIBERO.** `pip install -e .` on LIBERO does not give an importable package. We put the clone on
   `sys.path` instead.
 - **Interactive prompt.** LIBERO prompts on stdin for a config path at first import. `ensure_libero_importable()`

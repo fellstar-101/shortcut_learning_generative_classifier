@@ -16,4 +16,12 @@ esac
 [ -d .venv ] || uv venv -p 3.10 .venv
 # --link-mode=copy: home is on NFS, where uv cannot hard-link from its temporary cache.
 uv pip install --no-cache --link-mode=copy --python .venv/bin/python "${REQS[@]}"
+
+# robosuite 1.4.0 opens a log file at the fixed path /tmp/robosuite.log when imported (FILE_LOGGING_LEVEL = "DEBUG" in
+# its macros.py). On shared nodes another user's file is often already there, and the import fails with
+# PermissionError. A macros_private.py does not help: robosuite/utils/log_utils.py reads robosuite.macros directly.
+# So switch file logging off in the installed macros.py (safe to repeat; console logging is unchanged).
+MACROS=(.venv/lib/python3*/site-packages/robosuite/macros.py)
+sed -i 's/^FILE_LOGGING_LEVEL = .*/FILE_LOGGING_LEVEL = None  # set by setup\/setup_venv.sh: no log file in shared \/tmp/' "${MACROS[0]}"
+grep -q '^FILE_LOGGING_LEVEL = None' "${MACROS[0]}" || { echo "could not switch off robosuite file logging in ${MACROS[0]}"; exit 1; }
 echo "Done. Activate with: source .venv/bin/activate"

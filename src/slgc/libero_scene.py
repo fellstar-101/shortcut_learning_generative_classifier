@@ -43,12 +43,31 @@ _ORIENTATION_ATTRS = ("euler", "axisangle", "xyaxes", "zaxis")
 SETTLE_GRIPPER = (0.0, 0.0, 0.0, 0.0, -1.0)
 
 
+def _check_robosuite_file_logging():
+    """Fail clearly if robosuite would log to /tmp/robosuite.log on import (see setup/setup_venv.sh).
+
+    That fixed path fails with PermissionError on shared nodes where another user's file exists, so an unpatched
+    environment would fail on some nodes only. Reads macros.py without importing robosuite.
+    """
+    import importlib.util
+
+    spec = importlib.util.find_spec("robosuite")  # locates the package without running its __init__
+    if spec is None or not spec.submodule_search_locations:
+        return
+    macros = Path(spec.submodule_search_locations[0]) / "macros.py"
+    level = re.search(r"^FILE_LOGGING_LEVEL\s*=\s*(\S+)", macros.read_text(), re.M) if macros.exists() else None
+    if level and level.group(1) != "None":
+        raise RuntimeError(f"robosuite would write its log to the shared file /tmp/robosuite.log ({macros}); "
+                           "re-run setup/setup_venv.sh, which switches that off")
+
+
 def ensure_libero_importable():
     """Put the LIBERO clone on sys.path and write its config file non-interactively.
 
     Without the config file, LIBERO asks for a dataset path on stdin at first import,
     which would hang a batch job.
     """
+    _check_robosuite_file_logging()
     if not (LIBERO_ROOT / "libero" / "libero" / "__init__.py").exists():
         raise FileNotFoundError(
             f"LIBERO not found at {LIBERO_ROOT}. Run setup/get_libero.sh, or set LIBERO_ROOT."
