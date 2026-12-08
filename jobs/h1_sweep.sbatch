@@ -26,8 +26,10 @@
 #       sbatch --array=0-5 jobs/h1_sweep.sbatch
 # PLANNER=gen trains the generative planner (scripts/train_gen_planner.py) instead of the discriminative one; its runs
 # take much longer, so give the job more time (gpu partition: up to 8 h), e.g. a validation-only pilot:
-#   PLANNER=gen PAIRS="2+9" DISTANCES="40" MS="1" SEEDS="0" TRAIN_ARGS="--steps 30000 --no-test" \
-#       OUT_ROOT=outputs/gen_pilot sbatch --array=0-0 --time=06:00:00 jobs/h1_sweep.sbatch
+#   PLANNER=gen PAIRS="2+9" DISTANCES="40" SPREADS="4" MS="1" SEEDS="0" \
+#       TRAIN_ARGS="--steps 30000 --no-test --amp fp16 --precision-check --save-model" \
+#       OUT_ROOT=outputs/gen_pilot sbatch --array=0-0 --time=07:00:00 jobs/h1_sweep.sbatch
+# (On a 2080 Ti, training runs at about 0.4 s per step: 30k steps take about 3.4 h before scoring.)
 # For a quick test of this script (e.g. on CPU), extra arguments can be passed to the two scripts and the output moved:
 #   BUILD_ARGS="--test-scenes 3" TRAIN_ARGS="--steps 100" OUT_ROOT=/tmp/test SLURM_ARRAY_TASK_ID=4 bash jobs/h1_sweep.sbatch
 set -euo pipefail

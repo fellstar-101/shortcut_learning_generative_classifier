@@ -167,9 +167,13 @@ class NoiseBank:
 
 
 @torch.no_grad()
-def denoising_errors(model, x, alpha_bar, bank, num_classes=2, batch=512):
+def denoising_errors(model, x, alpha_bar, bank, num_classes=2, batch=128):
     """Per-sample denoising errors, float32 tensor (images, num_classes, N): mean over pixels of
     ||eps_i - eps_theta(x_t, y, t_i)||^2, with the same noisy input x_t for every label.
+
+    batch = noisy inputs per forward pass. Memory: at 84 px about 14 MB per input under CUDA autocast (GroupNorm runs in
+    float32 there; the largest single tensor is 4 MB per input), so 128 needs about 2 GB. If the GPU still runs out of
+    memory, the batch is halved and the pass retried; the errors do not depend on the batch size (up to rounding).
     """
     was_training = model.training
     model.eval()
@@ -178,16 +182,48 @@ def denoising_errors(model, x, alpha_bar, bank, num_classes=2, batch=512):
     n_img, n = len(x), len(t_all)
     ab = alpha_bar.to(dev)[t_all]
     out = torch.empty((n_img, num_classes, n), dtype=torch.float32)
-    flat = torch.arange(n_img * n, device=dev)
-    for start in range(0, n_img * n, batch):
-        idx = flat[start:start + batch]
+
+    def chunk(start, size):
+        idx = torch.arange(start, min(start + size, n_img * n), device=dev)
         img, smp = idx // n, idx % n
         a = ab[smp][:, None, None, None]
         eps = eps_all[smp]
         xt = a.sqrt() * x[img] + (1 - a).sqrt() * eps
-        for y in range(num_classes):
-            pred = model(xt, t_all[smp], torch.full_like(img, y))
-            err = (pred - eps).pow(2).mean(dim=(1, 2, 3)).float().cpu()
-            out[img.cpu(), y, smp.cpu()] = err
+        errs = [(model(xt, t_all[smp], torch.full_like(img, y)) - eps).pow(2).mean(dim=(1, 2, 3)).float().cpu()
+                for y in range(num_classes)]
+        return img.cpu(), smp.cpu(), errs
+
+    start = 0
+    while start < n_img * n:
+        try:
+            img, smp, errs = chunk(start, batch)
+            oom = False
+        except torch.OutOfMemoryError:
+            if batch == 1:
+                raise
+            oom = True
+        if oom:  # outside the except block, so the failed pass's tensors are already released
+            batch //= 2
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            print(f"scoring: out of GPU memory; retrying with {batch} noisy inputs per pass", flush=True)
+            continue
+        for y, err in enumerate(errs):
+            out[img, y, smp] = err
+        start += len(img)
     model.train(was_training)
     return out
+
+
+def score_se(err):
+    """Monte Carlo standard error of each image's score difference e_A - e_B, from per-sample errors (images, 2, N)
+    whose samples are in increasing t (as NoiseBank makes them). Returns two float32 tensors (images,):
+
+    - successive differences, sqrt(sum_k (d_{k+1} - d_k)^2 / (2 N (N - 1))): removes a smooth trend of d over t, the
+      main estimate for a stratified bank;
+    - s_d / sqrt(N): also counts the between-stratum variance, so an upper bound.
+    """
+    d = (err[:, 0] - err[:, 1]).double()
+    n = d.shape[1]
+    succ = ((d[:, 1:] - d[:, :-1]).pow(2).sum(1) / (2 * n * (n - 1))).sqrt()
+    return succ.float(), (d.std(1) / n ** 0.5).float()

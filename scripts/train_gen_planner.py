@@ -17,6 +17,11 @@ Writes to --out: results.json (same layout as the discriminative planner's, plan
 (score differences at every candidate, NaN where not scored, and the per-noise-sample errors, so the t-weighting and
 the number of noise samples can be re-examined later).
 
+Each candidate's log line also gives, over own-range validation images, the median |e_A - e_B| and the median Monte
+Carlo standard error of that difference (diffusion.score_se). --precision-check additionally scores the own-range
+validation images in float32 (TF32 off) at every candidate and logs how far the autocast score differences are from
+the float32 ones (a check of the measuring instrument; its time is logged separately and not counted as scoring).
+
 Example:
     python scripts/train_gen_planner.py --data outputs/planner_data/pair2-9_c35-55_r5 --seed 0 --n 40 --m 0 \\
         --out outputs/runs/pair2-9_c35-55_r5/gen_px84_n40_m0_seed0
@@ -61,12 +66,16 @@ def main():
     ap.add_argument("--dropout", type=float, default=0.1)
     ap.add_argument("--noise-samples", type=int, default=100, help="N, noise samples per image and label")
     ap.add_argument("--noise-seed", type=int, default=0, help="seed of the noise bank (the same for every run)")
-    ap.add_argument("--eval-batch", type=int, default=512, help="noisy inputs per forward pass when scoring")
+    ap.add_argument("--eval-batch", type=int, default=128,
+                    help="noisy inputs per forward pass when scoring (halved automatically on GPU out-of-memory)")
     ap.add_argument("--log-every", type=int, default=500, help="training-loss logging interval")
     ap.add_argument("--test-all-candidates", action="store_true", help="score test images at every candidate")
     ap.add_argument("--no-test", action="store_true", help="never score test images (ID-only pilots)")
-    ap.add_argument("--amp", choices=["auto", "off"], default="auto",
-                    help="auto: autocast on CUDA, bfloat16 on Ampere or newer, else float16; off: float32")
+    ap.add_argument("--amp", choices=["auto", "fp16", "bf16", "off"], default="auto",
+                    help="autocast on CUDA. auto: bfloat16 on Ampere or newer, else float16; fp16 / bf16: that type on "
+                         "every GPU; off: float32 (TF32 still allowed)")
+    ap.add_argument("--precision-check", action="store_true",
+                    help="also score own-range validation images in float32 with TF32 off at every candidate")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--save-model", action="store_true",
                     help="also save the EMA weights chosen by the main (majority-only) rule")
@@ -74,7 +83,7 @@ def main():
 
     import torch
 
-    from slgc.diffusion import NoiseBank, UNet, cosine_alpha_bar, denoising_errors, diffusion_loss
+    from slgc.diffusion import NoiseBank, UNet, cosine_alpha_bar, denoising_errors, diffusion_loss, score_se
 
     t_start = time.time()
     device = torch_device(args.device)
@@ -85,9 +94,12 @@ def main():
         torch.backends.cudnn.benchmark = True
         torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     amp_dtype = None
-    if args.amp == "auto" and device.type == "cuda":
-        # bfloat16 natively from Ampere (8.0) on; older GPUs (e.g. Turing) would only emulate it, so float16 there.
-        amp_dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+    if device.type == "cuda" and args.amp != "off":
+        if args.amp == "auto":
+            # bfloat16 natively from Ampere (8.0) on; older GPUs (e.g. Turing) would only emulate it, so float16 there.
+            amp_dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+        else:
+            amp_dtype = {"fp16": torch.float16, "bf16": torch.bfloat16}[args.amp]
     autocast = (lambda: torch.autocast("cuda", dtype=amp_dtype)) if amp_dtype else nullcontext
     scaler = torch.amp.GradScaler("cuda", enabled=amp_dtype == torch.float16)
 
@@ -106,16 +118,28 @@ def main():
     n_params = sum(p.numel() for p in model.parameters())
     alpha_bar = cosine_alpha_bar().to(device)
     bank = NoiseBank(args.noise_samples, (3, args.input_size, args.input_size), seed=args.noise_seed)
+    assert bool((bank.t[1:] >= bank.t[:-1]).all()), "score_se needs the noise samples in increasing t"
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / args.warmup))
     print(f"{info['dataset']} seed {args.seed}: n={args.n} m={args.m} rho={rho:.3f}; {len(train['label'])} train / "
           f"{len(val['label'])} val / {len(test['label'])} test images; UNet {n_params / 1e6:.1f}M parameters; "
           f"N={args.noise_samples} noise samples; amp {amp_dtype}; device {device}", flush=True)
 
-    def score(x):
-        """Per-sample errors (images, 2, N) and the score difference e_A - e_B (> 0 means task B)."""
-        with autocast():
-            err = denoising_errors(ema, x, alpha_bar, bank, batch=args.eval_batch)
+    def score(x, fp32=False):
+        """Per-sample errors (images, 2, N) and the score difference e_A - e_B (> 0 means task B). fp32: no autocast
+        and TF32 off (the precision check's reference)."""
+        if device.type == "cuda":
+            torch.cuda.empty_cache()  # hand back the training step's cached activations before the large passes
+        if not fp32:
+            with autocast():
+                err = denoising_errors(ema, x, alpha_bar, bank, batch=args.eval_batch)
+        else:
+            tf32 = torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
+            torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+            try:
+                err = denoising_errors(ema, x, alpha_bar, bank, batch=args.eval_batch)
+            finally:
+                torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = tf32
         mean = err.mean(2)
         return err, (mean[:, 0] - mean[:, 1]).numpy()
 
@@ -124,6 +148,7 @@ def main():
     val_y = torch.as_tensor(val["label"])
     n_train, batches, history = len(train["label"]), [], []
     val_err, val_d, ema_states, eval_s = [], [], [], 0.0
+    val_d32, check_s = [], 0.0  # --precision-check: float32 score differences (NaN on other-range images) and time
     run_loss, run_seen, t_train = 0.0, 0, time.time()
     for step in range(1, args.steps + 1):
         if len(batches) < args.batch:  # sample without replacement within an epoch
@@ -158,13 +183,33 @@ def main():
                 val_d.append(d)
                 ema_states.append({k: v.detach().to("cpu", copy=True) for k, v in ema.state_dict().items()})
                 true_err = err.mean(2).gather(1, val_y[:, None])[:, 0].numpy()
+                se, se_upper = (v.numpy()[own_val] for v in score_se(err))
                 entry.update({"val_majority_acc": float(((d > 0) == (val["label"] == 1))[own_val].mean()),
-                              "val_majority_loss": float(true_err[own_val].mean()), "eval_s": time.time() - t0})
+                              "val_majority_loss": float(true_err[own_val].mean()), "eval_s": time.time() - t0,
+                              "val_majority_absdiff_median": float(np.median(np.abs(d[own_val]))),
+                              "val_majority_se_median": float(np.median(se)),
+                              "val_majority_se_upper_median": float(np.median(se_upper))})
                 msg += (f"  val majority acc {entry['val_majority_acc']:.3f} loss {entry['val_majority_loss']:.5f}"
+                        f"  |diff| med {entry['val_majority_absdiff_median']:.2e} SE med "
+                        f"{entry['val_majority_se_median']:.1e} (upper {entry['val_majority_se_upper_median']:.1e})"
                         f"  (candidate; scored in {entry['eval_s']:.0f}s)")
+                if args.precision_check:
+                    t1 = time.time()
+                    d32 = np.full(len(d), np.nan, dtype=np.float32)
+                    d32[own_val] = score(xs["val"][torch.as_tensor(own_val, device=device)], fp32=True)[1]
+                    gap = np.abs(d - d32)[own_val]
+                    entry["precision_check"] = {
+                        "rms": float(np.sqrt(np.mean(gap ** 2))), "max": float(gap.max()),
+                        "decisions_differ": int(((d > 0) != (d32 > 0))[own_val].sum()), "s": time.time() - t1}
+                    check_s += time.time() - t1
+                    val_d32.append(d32)
+                    c = entry["precision_check"]
+                    msg += (f"\n        precision check (own-range val, {amp_dtype} vs float32): |gap| rms {c['rms']:.1e}"
+                            f" max {c['max']:.1e}, decisions differ {c['decisions_differ']}/{int(own_val.sum())}"
+                            f" [{c['s']:.0f}s]")
             history.append(entry)
             print(msg + f"  [{time.time() - t_train:.0f}s]", flush=True)
-    train_s = time.time() - t_train - eval_s
+    train_s = time.time() - t_train - eval_s - check_s
 
     # ---- test scores: at the candidates the rules pick (or all), from the saved EMA weights ----
     val_d = np.stack(val_d)
@@ -194,7 +239,8 @@ def main():
                 + ", ".join(f"{k} {c['acc']:.3f}" for k, c in test_m["cells"].items())
                 + f"). Practitioner (mean over {practitioner['n_splits']} splits): conflict "
                 f"{practitioner['test_conflict_acc']['mean']:.3f} +- {practitioner['test_conflict_acc']['std']:.3f}")
-    print(msg + f"; training {train_s:.0f}s, scoring {eval_s:.0f}s, total {elapsed:.0f}s", flush=True)
+    print(msg + f"; training {train_s:.0f}s, scoring {eval_s:.0f}s"
+          + (f", precision check {check_s:.0f}s" if args.precision_check else "") + f", total {elapsed:.0f}s", flush=True)
 
     args.out.mkdir(parents=True, exist_ok=True)
     results = {
@@ -211,7 +257,7 @@ def main():
         "practitioner": practitioner,
         "history": history,
         "device": str(device), "torch": torch.__version__,
-        "train_s": train_s, "eval_s": eval_s, "elapsed_s": elapsed,
+        "train_s": train_s, "eval_s": eval_s, "precision_check_s": check_s, "elapsed_s": elapsed,
     }
     (args.out / "results.json").write_text(json.dumps(results, indent=1))
     extra = {} if test_d is None else {
@@ -219,7 +265,8 @@ def main():
         **{f"test_{k}": test[k] for k in ("label", "view", "item", "azimuth")}}
     np.savez_compressed(args.out / "scores.npz", candidate_steps=np.array(cands), noise_t=bank.t.numpy(),
                         val_score_diff=val_d, val_errors=np.stack(val_err),
-                        **{f"val_{k}": val[k] for k in ("label", "view", "item", "azimuth")}, **extra)
+                        **{f"val_{k}": val[k] for k in ("label", "view", "item", "azimuth")}, **extra,
+                        **({"val_fp32_score_diff": np.stack(val_d32)} if val_d32 else {}))
     if args.save_model:
         torch.save(ema_states[sel["major"]], args.out / "model.pt")
     print(f"wrote {args.out}", flush=True)
