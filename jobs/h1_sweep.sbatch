@@ -30,6 +30,11 @@
 #       TRAIN_ARGS="--steps 30000 --no-test --amp fp16 --precision-check --save-model" \
 #       OUT_ROOT=outputs/gen_pilot sbatch --array=0-0 --time=07:00:00 jobs/h1_sweep.sbatch
 # (On a 2080 Ti, training runs at about 0.4 s per step: 30k steps take about 3.4 h before scoring.)
+# Generative grid (defaults: 4000 steps, fp16): one submission per m, so each array task trains 3 seeds of one
+# (d, m) and stays well inside the time limit (2080 Ti: about 1.1-1.5 h per run; Blackwell: about 20-25 min):
+#   for m in 0 1 2 4; do PLANNER=gen PAIRS="2+9" DISTANCES="20 40 70" SPREADS="4" MS="$m" SEEDS="0 1 2" \
+#       TRAIN_ARGS="--steps 4000 --amp fp16 --save-model" OUT_ROOT=outputs/gen_grid \
+#       sbatch --array=0-2 --time=06:00:00 jobs/h1_sweep.sbatch; done
 # For a quick test of this script (e.g. on CPU), extra arguments can be passed to the two scripts and the output moved:
 #   BUILD_ARGS="--test-scenes 3" TRAIN_ARGS="--steps 100" OUT_ROOT=/tmp/test SLURM_ARRAY_TASK_ID=4 bash jobs/h1_sweep.sbatch
 set -euo pipefail

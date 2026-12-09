@@ -53,7 +53,8 @@ def main():
     ap.add_argument("--m", type=int, default=0, help="of which counterexamples (rendered from the other range)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--input-size", type=int, default=84)
-    ap.add_argument("--steps", type=int, default=20000)
+    ap.add_argument("--steps", type=int, default=4000,
+                    help="training steps (default from the validation-only pilots: lowest majority validation loss)")
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--weight-decay", type=float, default=0.0)
@@ -71,9 +72,10 @@ def main():
     ap.add_argument("--log-every", type=int, default=500, help="training-loss logging interval")
     ap.add_argument("--test-all-candidates", action="store_true", help="score test images at every candidate")
     ap.add_argument("--no-test", action="store_true", help="never score test images (ID-only pilots)")
-    ap.add_argument("--amp", choices=["auto", "fp16", "bf16", "off"], default="auto",
-                    help="autocast on CUDA. auto: bfloat16 on Ampere or newer, else float16; fp16 / bf16: that type on "
-                         "every GPU; off: float32 (TF32 still allowed)")
+    ap.add_argument("--amp", choices=["auto", "fp16", "bf16", "off"], default="fp16",
+                    help="autocast on CUDA. fp16 / bf16: that type on every GPU (fp16 scores agree with float32 to "
+                         "about 1%% of the Monte Carlo noise, so every run is measured alike whatever its GPU); auto: "
+                         "bfloat16 on Ampere or newer, else float16; off: float32 (TF32 still allowed)")
     ap.add_argument("--precision-check", action="store_true",
                     help="also score own-range validation images in float32 with TF32 off at every candidate")
     ap.add_argument("--device", default="auto")
@@ -268,7 +270,10 @@ def main():
                         **{f"val_{k}": val[k] for k in ("label", "view", "item", "azimuth")}, **extra,
                         **({"val_fp32_score_diff": np.stack(val_d32)} if val_d32 else {}))
     if args.save_model:
-        torch.save(ema_states[sel["major"]], args.out / "model.pt")
+        try:  # a failed save (e.g. disk quota) must not stop the job's remaining runs: results are already written
+            torch.save(ema_states[sel["major"]], args.out / "model.pt")
+        except Exception as e:  # noqa: BLE001
+            print(f"WARNING: could not save the model ({e}); results.json and scores.npz are complete", flush=True)
     print(f"wrote {args.out}", flush=True)
 
 
