@@ -35,6 +35,10 @@
 #   for m in 0 1 2 4; do PLANNER=gen PAIRS="2+9" DISTANCES="20 40 70" SPREADS="4" MS="$m" SEEDS="0 1 2" \
 #       TRAIN_ARGS="--steps 4000 --amp fp16 --save-model" OUT_ROOT=outputs/gen_grid \
 #       sbatch --array=0-2 --time=06:00:00 jobs/h1_sweep.sbatch; done
+# Renderer (Dec 9): every dataset rendered on a 2080 Ti differs from the same dataset rendered on six newer GPU models,
+# which all agree with each other bit for bit (check: jobs/render_check.sbatch). Render everything that will be
+# compared on the same side of that line. The generative grid used the newer GPUs, so its reruns add
+# --exclude=g10,g12,g13 (the 2080 Ti nodes).
 # For a quick test of this script (e.g. on CPU), extra arguments can be passed to the two scripts and the output moved:
 #   BUILD_ARGS="--test-scenes 3" TRAIN_ARGS="--steps 100" OUT_ROOT=/tmp/test SLURM_ARRAY_TASK_ID=4 bash jobs/h1_sweep.sbatch
 set -euo pipefail
@@ -75,7 +79,12 @@ mkdir -p "$OUT"
 python scripts/build_planner_data.py --pair "$A" "$B" --centres "$CA" "$CB" --radius 5 --spread "$S" \
     --seeds "${SEEDS[@]}" --out-root "$JOB_SCRATCH/planner_data" ${BUILD_ARGS:-}
 DATA="$JOB_SCRATCH/planner_data/$NAME"
-cp "$DATA/manifest.json" "$OUT/"
+# Several jobs can finish rendering the same dataset at the same moment (e.g. one submission per m), and a plain cp
+# then fails with "File exists" and stops the job (Dec 9: 5 of 24 grid tasks). Write the copy under a unique name and
+# rename it into place (atomic). Each job renders its own copy, so this file is the last writer's; the hashes of the
+# images a run actually used are in its results.json.
+cp "$DATA/manifest.json" "$OUT/.manifest.json.${SLURM_JOB_ID:-$$}"
+mv -f "$OUT/.manifest.json.${SLURM_JOB_ID:-$$}" "$OUT/manifest.json"
 
 for px in "${SIZES[@]}"; do
     for n in "${NS[@]}"; do
