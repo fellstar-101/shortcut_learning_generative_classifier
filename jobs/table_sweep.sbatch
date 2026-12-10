@@ -16,7 +16,7 @@
 #
 # Default: the discriminative level search. Pair 2+9, bowl spread 4 cm, w = 10, 40, 70 deg, n = 200,
 # m = 5, 10, 20 (rho = .975, .95, .9) and the balanced control m = 100, seeds 0-2, 84 px:
-#   sbatch --exclude=g6 jobs/table_sweep.sbatch
+#   sbatch --exclude=g6,g10,g12,g13 jobs/table_sweep.sbatch
 # Results: outputs/table_sweep/<dataset>/disc_px84_n200_m<m>_seed<s>/results.json. Summary table:
 #   python3 scripts/summarize_results.py outputs/table_sweep
 # Variables (space-separated lists): WIDTHS, SPREADS, SEEDS, NS, MS, SIZES; PAIR (as A+B); PLANNER (disc or gen);

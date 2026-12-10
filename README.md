@@ -145,10 +145,11 @@ PAIRS="2+9" DISTANCES="20 40 70" SPREADS="2 4" MS="0 1 2 4" SIZES="48 64 84" OUT
 
 Table-colour cue (Dec 10): the table is orange in task A's scenes and blue in task B's, except m counterexample units
 per task; the camera azimuth is uniform over a range of width w shared by both tasks. The discriminative level search
-(three widths, one array task each; the job refuses to run on a 2080 Ti, whose renders differ):
+(three widths, one array task each; g10, g12, g13 are the 2080 Ti nodes, whose renders differ, and the job refuses
+to run on one; g6 had a full scratch disk on Dec 10):
 
 ```bash
-sbatch --exclude=g6 jobs/table_sweep.sbatch
+sbatch --exclude=g6,g10,g12,g13 jobs/table_sweep.sbatch
 ```
 ```bash
 python3 scripts/summarize_results.py outputs/table_sweep
