@@ -145,14 +145,35 @@ PAIRS="2+9" DISTANCES="20 40 70" SPREADS="2 4" MS="0 1 2 4" SIZES="48 64 84" OUT
 
 Table-colour cue (Dec 10): the table is orange in task A's scenes and blue in task B's, except m counterexample units
 per task; the camera azimuth is uniform over a range of width w shared by both tasks. The discriminative level search
-(three widths, one array task each; g10, g12, g13 are the 2080 Ti nodes, whose renders differ, and the job refuses
-to run on one; g6 had a full scratch disk on Dec 10):
+(three widths, one array task each; nodes excluded as in "Nodes to avoid" below; the job refuses to run on a 2080 Ti):
 
 ```bash
-sbatch --exclude=g6,g10,g12,g13 jobs/table_sweep.sbatch
+sbatch --exclude=g6,g10,g11,g12,g13,g19 jobs/table_sweep.sbatch
 ```
 ```bash
 python3 scripts/summarize_results.py outputs/table_sweep
+```
+
+#### Nodes to avoid (updated Dec 10)
+
+Every submission currently uses `--exclude=g6,g10,g11,g12,g13,g19`. The job files exclude nothing themselves (only
+`table_sweep.sbatch` stops on a 2080 Ti), so give the whole list with every `sbatch`.
+
+| node | GPU | why | status |
+|---|---|---|---|
+| g10, g12, g13 | RTX 2080 Ti | renders differ from all newer GPUs by ±1/255 in a few pixels, and not reproducibly even among themselves (Dec 9 render check); both planners must see bit-identical images | never use for anything that renders (`table_sweep.sbatch` refuses them) |
+| g6 | A6000 | node-local `/scratch` full, "No space left on device" (Dec 10, two tasks; not our files) | retry: `jobs/lib.sh` now stops in seconds with a clear message if scratch is full, so a retry costs little |
+| g19 | A6000 | Slurm could not set up the job's private temp directory (`container_p_join: open failed for /mnt/scratch/slurm-jobtmp/g19/...`); the job is cancelled before the script runs and left "launch failed requeued held" (Dec 10, job 3097519) | retry after a quick test (below); report to the admins if it persists |
+| g11 | Blackwell | same pattern as g19 in the same job (batch step failed, task requeued and held); the log was overwritten by the rerun, so the error text itself was not seen | as g19 |
+
+Not yet seen in any render check: RTX 5000 Ada (if one of g3, g5, g16, g20 has it). Every run records the hashes of
+the images it used (results.json), and the planner comparison checks that both planners saw identical images
+(`scripts/compare_planners.py`, so far for the camera-range grid), so a mismatch would show there.
+
+Quick test of a node before trusting it again (a GPU for a few seconds; fails at once if the node is still broken):
+
+```bash
+srun -p gpu -w g19 --gres=gpu:1 -t 2 bash -c 'hostname; df -h /scratch | tail -1'
 ```
 
 #### Private repo access (deploy key)

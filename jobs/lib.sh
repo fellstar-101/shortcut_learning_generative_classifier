@@ -6,7 +6,7 @@
 # later lines of the script run, so cleanup has to be a trap.
 SCRATCH_ROOT="${SCRATCH_DIR:-/scratch/$USER}"
 JOB_SCRATCH="$SCRATCH_ROOT/slgc-${SLURM_JOB_ID:-local-$$}"
-# Node-local disk can be full (Dec 10: two nodes, "No space left on device"). Report the node and the free space first,
+# Node-local disk can be full (Dec 10: two tasks on g6, "No space left on device"; README, "Nodes to avoid"). Report the node and the free space first,
 # and stop at once with a clear message rather than partway through rendering. A planner dataset needs about 0.3 GB.
 _slgc_free_kb=$(df -Pk "$(dirname "$SCRATCH_ROOT")" 2>/dev/null | awk 'NR == 2 {print $4}' || true)
 _slgc_free="unknown"; [ -n "$_slgc_free_kb" ] && _slgc_free="$((_slgc_free_kb / 1048576)) GB"
