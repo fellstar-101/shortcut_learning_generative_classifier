@@ -31,6 +31,7 @@ Work in progress.
 | `setup/get_libero.sh` | clones LIBERO at the tested commit into `third_party/` |
 | `jobs/smoke_test.sbatch` | the smoke test as a Slurm job on a beehive GPU node |
 | `jobs/h1_sweep.sbatch` | Planner sweep as a Slurm array job: by default the H1 check over two task pairs and four viewpoint distances; pairs, distances, bowl spreads, counterexamples and resolutions can be changed |
+| `jobs/table_sweep.sbatch` | Planner sweep with the table-colour cue (camera azimuth a shared nuisance): by default the discriminative level search over three azimuth widths, n = 200 units, m = 5, 10, 20, 100 |
 | `jobs/lib.sh` | shared job setup: per-job node-local scratch folder, deleted when the job ends (also on time-limit kills) |
 | `requirements-sim.txt` | simulator stack, pinned to versions tested together |
 | `requirements-train.txt` | PyTorch, installed into the same venv (`setup_venv.sh --train`) |
@@ -140,6 +141,17 @@ instead (give the job more time with `--time`; see the job file). The bowl-sprea
 
 ```bash
 PAIRS="2+9" DISTANCES="20 40 70" SPREADS="2 4" MS="0 1 2 4" SIZES="48 64 84" OUT_ROOT=outputs/spread_sweep sbatch --array=0-5 jobs/h1_sweep.sbatch
+```
+
+Table-colour cue (Dec 10): the table is orange in task A's scenes and blue in task B's, except m counterexample units
+per task; the camera azimuth is uniform over a range of width w shared by both tasks. The discriminative level search
+(three widths, one array task each; the job refuses to run on a 2080 Ti, whose renders differ):
+
+```bash
+sbatch --exclude=g6 jobs/table_sweep.sbatch
+```
+```bash
+python3 scripts/summarize_results.py outputs/table_sweep
 ```
 
 #### Private repo access (deploy key)

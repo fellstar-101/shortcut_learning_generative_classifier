@@ -49,8 +49,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=Path, required=True, help="dataset directory from build_planner_data.py")
     ap.add_argument("--seed", type=int, required=True, help="selects the pool file, demo order and model init")
-    ap.add_argument("--n", type=int, required=True, help="training demos per task (max 40)")
-    ap.add_argument("--m", type=int, default=0, help="of which counterexamples (rendered from the other range)")
+    ap.add_argument("--n", type=int, required=True, help="training demos per task (max 40; table-colour datasets: units, max 40 x draws)")
+    ap.add_argument("--m", type=int, default=0, help="of which counterexamples (rendered from the other range, or with the other colour)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--input-size", type=int, default=84)
     ap.add_argument("--steps", type=int, default=4000,

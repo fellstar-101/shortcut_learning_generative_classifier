@@ -1,7 +1,8 @@
 """Contact sheet of a planner dataset: training images (for given n, m) and test images, per (task, range) cell.
 
 Shows the images exactly as the planners get them (resized to --input-size by the shared preparation code).
-Each row is one cell: a task's scenes seen from one task's range. Captions give the demo/scene index and azimuth.
+Each row is one cell: a task's scenes seen from one task's range (table-colour datasets: with one task's table colour).
+Captions give the demo/scene index (table-colour datasets: the unit) and azimuth.
 
     python scripts/show_planner_data.py --data outputs/planner_data/pair2-9_c35-55_r5 --seed 0 --n 40 --m 4
 """
@@ -43,7 +44,8 @@ def main():
             for v in (0, 1):
                 idx = np.flatnonzero((d["label"] == lab) & (d["view"] == v))
                 kind = "majority" if lab == v else "CONFLICT"
-                name = f"{split}: task {tasks[lab]} in task {tasks[v]}'s range ({kind}), {len(idx)} images"
+                cue = "colour" if info.get("shortcut") == "table" else "range"
+                name = f"{split}: task {tasks[lab]} in task {tasks[v]}'s {cue} ({kind}), {len(idx)} images"
                 pick = np.sort(rng.choice(idx, size=min(args.per_row, len(idx)), replace=False)) if len(idx) else []
                 imgs = prepare_images(d["images"][pick], args.input_size).add(1).mul(127.5).round().byte()
                 imgs = imgs.permute(0, 2, 3, 1).numpy() if len(pick) else []
