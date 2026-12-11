@@ -31,9 +31,10 @@
 # scripts. The data stage refuses to run on a 2080 Ti, whose renders differ from the newer GPUs' (ALLOW_2080TI=1 to
 # override, e.g. for a test).
 # For a quick test on CPU (small dataset, short training):
-#   MUJOCO_GL=osmesa STAGE=data SEEDS=0 NS=40 MS=4 BUILD_ARGS="--n-pool 40 --n-val 20 --n-test 20" DATA_ROOT=/tmp/t \
+#   MUJOCO_GL=osmesa STAGE=data SEEDS=0 NS=40 MS=4 N_TEST=20 BUILD_ARGS="--n-pool 40 --n-val 20" DATA_ROOT=/tmp/t \
 #       bash jobs/mugbowl.sbatch
-#   STAGE=train SEEDS=0 NS=40 MS=4 TRAIN_ARGS="--steps 50" DATA_ROOT=/tmp/t OUT_ROOT=/tmp/t/runs bash jobs/mugbowl.sbatch
+#   STAGE=train SEEDS=0 NS=40 MS=4 N_TEST=20 TRAIN_ARGS="--steps 50" DATA_ROOT=/tmp/t OUT_ROOT=/tmp/t/runs bash jobs/mugbowl.sbatch
+# (Set the test set with N_TEST and TEST_SEED, not BUILD_ARGS: they also name the dataset folder.)
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
 source jobs/lib.sh
@@ -51,6 +52,10 @@ DATA_ROOT=${DATA_ROOT:-outputs/planner_data}
 OUT_ROOT=${OUT_ROOT:-outputs/mugbowl}
 NAME=$(python -c "import sys; sys.path.insert(0, 'src'); from slgc.mugbowl import mugbowl_dirname; print(mugbowl_dirname('$DISTRACTOR', $N_TEST, $TEST_SEED))")
 DATA="$DATA_ROOT/$NAME"
+case " ${BUILD_ARGS:-} " in *" --n-test"*|*" --test-seed"*|*" --distractor"*|*" --out-root"*)
+    echo "ERROR: set N_TEST, TEST_SEED, DISTRACTOR and DATA_ROOT as variables, not in BUILD_ARGS (they name the dataset folder)"
+    exit 1 ;;
+esac
 
 case "$STAGE" in
 data)
