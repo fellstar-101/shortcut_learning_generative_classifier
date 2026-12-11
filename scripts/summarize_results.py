@@ -36,6 +36,10 @@ def setting(r):
     if r.get("shortcut") == "table":
         lo, hi = r["azimuths"]
         sfx = f", test seed {r['test_seed']}" if r.get("test_seed", 20000) != 20000 else ""
+        if r.get("core") == "shape":  # mug vs bowl (src/slgc/mugbowl.py)
+            sfx += f", {r['n_test']} test units per class" if r.get("n_test", 50) != 50 else ""
+            return ((2, r.get("distractor", ""), r.get("test_seed", 20000), r.get("n_test", 50)),
+                    f"mug vs bowl, {r.get('distractor')}; table colour; azimuth {lo:g}-{hi:g} (both){sfx}", f"w={hi - lo:g}")
         return (1, hi - lo, r.get("test_seed", 20000)), f"table colour; azimuth {lo:g}-{hi:g} (both){sfx}", f"w={hi - lo:g}"
     (ca, cb), rad = r["centres"], r["radius"]
     a, b = r["pair"]

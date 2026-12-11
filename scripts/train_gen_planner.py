@@ -10,8 +10,9 @@ discriminative planner's logit difference. Evaluation uses an exponential moving
 Checkpoint selection is identical to the discriminative planner's (src/slgc/planner_common.py): 10 candidates fixed in
 advance, majority-only validation (main), simulated practitioner validation (robustness check). Scoring is the costly
 part, so validation images are scored at every candidate, and test images afterwards only at the candidates some rule
-picks (--test-all-candidates scores all of them, e.g. for effective-robustness plots). The numbers the rules produce
-are the same either way. --no-test skips the test set entirely (hyperparameter pilots: ID validation only).
+picks (--test-all-candidates scores all of them, e.g. for effective-robustness plots; --test-last adds the last
+candidate, for a selection-free comparison at the end of training). The numbers the rules produce are the same either
+way. --no-test skips the test set entirely (hyperparameter pilots: ID validation only).
 
 Writes to --out: results.json (same layout as the discriminative planner's, planner "generative") and scores.npz
 (score differences at every candidate, NaN where not scored, and the per-noise-sample errors, so the t-weighting and
@@ -72,6 +73,8 @@ def main():
     ap.add_argument("--log-every", type=int, default=500, help="training-loss logging interval")
     ap.add_argument("--test-all-candidates", action="store_true", help="score test images at every candidate")
     ap.add_argument("--no-test", action="store_true", help="never score test images (ID-only pilots)")
+    ap.add_argument("--test-last", action="store_true",
+                    help="also score test images at the last candidate (end of training), whatever the rules pick")
     ap.add_argument("--amp", choices=["auto", "fp16", "bf16", "off"], default="fp16",
                     help="autocast on CUDA. fp16 / bf16: that type on every GPU (fp16 scores agree with float32 to "
                          "about 1%% of the Monte Carlo noise, so every run is measured alike whatever its GPU); auto: "
@@ -219,6 +222,8 @@ def main():
     if not args.no_test:
         choices = selection_choices(val_d, cands, cands, val, args.seed, args.n, args.m)
         scored = list(range(len(cands))) if args.test_all_candidates else needed_candidates(choices)
+        if args.test_last:
+            scored = sorted(set(scored) | {len(cands) - 1})
         xs["test"] = prepare_images(test["images"], args.input_size, device)
         test_d = np.full((len(cands), len(test["label"])), np.nan, dtype=np.float32)
         test_err = np.full((len(cands), len(test["label"]), 2, args.noise_samples), np.nan, dtype=np.float16)
