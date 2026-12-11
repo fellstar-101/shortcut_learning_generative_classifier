@@ -82,6 +82,7 @@ EXTRA_FIELDS = ("table_rgb",)  # per-image fields kept when present (table-colou
 TABLE_COLOURS = ((0.860, 0.608, 0.492), (0.447, 0.699, 0.815))  # input RGB: orange (A's colour), blue (B's colour)
 TABLE_SHADE = 0.08  # half-width of the per-unit shade offset, per input channel
 TABLE_AZ_CENTRE = 45.0  # centre of the shared azimuth range (deg)
+TABLE_DRAWS = 5  # default units per pool demo (n up to 200)
 
 
 def demo_split(task):
@@ -142,9 +143,10 @@ def _shift_bowl(scene, state, spread_cm, rng, what):
 
 
 # ---- table-colour shortcut ------------------------------------------------------------
-def table_dirname(pair, width, spread_cm=0.0, test_seed=TEST_SEED):
+def table_dirname(pair, width, spread_cm=0.0, test_seed=TEST_SEED, draws=TABLE_DRAWS):
     a, b = pair
     name = f"pair{a}-{b}_table_w{width:g}" + (f"_s{spread_cm:g}" if spread_cm else "")
+    name += f"_d{draws}" if int(draws) != TABLE_DRAWS else ""
     return name + (f"_test{test_seed}" if int(test_seed) != TEST_SEED else "")
 
 
@@ -464,7 +466,7 @@ def build_dataset(out_dir, pair, centres, radius, seeds, *, spread_cm=0.0, size=
     return manifest
 
 
-def build_table_dataset(out_dir, pair, width, seeds, *, spread_cm=0.0, size=128, draws=5, val_draws=8, test_draws=8,
+def build_table_dataset(out_dir, pair, width, seeds, *, spread_cm=0.0, size=128, draws=TABLE_DRAWS, val_draws=8, test_draws=8,
                         test_scenes=50, test_seed=TEST_SEED, colours=TABLE_COLOURS, shade=TABLE_SHADE,
                         libero_data=None, workers=1, overwrite=False, log=print):
     """Render a table-colour dataset into out_dir (module docstring). Files that exist are kept unless overwrite.

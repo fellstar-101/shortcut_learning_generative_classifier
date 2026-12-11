@@ -20,6 +20,7 @@
 # Results: outputs/table_sweep/<dataset>/disc_px84_n200_m<m>_seed<s>/results.json. Summary table:
 #   python3 scripts/summarize_results.py outputs/table_sweep
 # Variables (space-separated lists): WIDTHS, SPREADS, SEEDS, NS, MS, SIZES; PAIR (as A+B); PLANNER (disc or gen);
+# DRAWS (units per pool demo, default 5, so n <= 200; e.g. DRAWS=25 NS=1000 for n = 1000, folder suffix _d25);
 # TEST_SEED (another seed draws a fresh test set: the dataset folder gets a _test<seed> suffix); OUT_ROOT;
 # BUILD_ARGS and TRAIN_ARGS are passed to the build and training scripts. The array index runs over width x spread, so
 # --array must match the grid size (the job stops with an error otherwise).
@@ -46,6 +47,7 @@ NS=(${NS:-200})               # training units per task
 MS=(${MS:-5 10 20 100})       # of which counterexamples
 SIZES=(${SIZES:-84})          # planner input resolution
 TEST_SEED=${TEST_SEED:-20000}
+DRAWS=${DRAWS:-5}
 PLANNER=${PLANNER:-disc}
 case "$PLANNER" in
     disc) TRAIN_SCRIPT=scripts/train_planner.py ;;
@@ -61,14 +63,14 @@ fi
 read -r A B <<< "${PAIR/+/ }"
 W=${WIDTHS[$((i / NSP))]}
 S=${SPREADS[$((i % NSP))]}
-NAME=$(python -c "import sys; sys.path.insert(0, 'src'); from slgc.planner_data import table_dirname; print(table_dirname(($A, $B), $W, $S, $TEST_SEED))")
+NAME=$(python -c "import sys; sys.path.insert(0, 'src'); from slgc.planner_data import table_dirname; print(table_dirname(($A, $B), $W, $S, $TEST_SEED, $DRAWS))")
 OUT="${OUT_ROOT:-outputs/table_sweep}/$NAME"
 echo "array task $i: pair $A+$B, table colour cue, shared azimuth range w=$W deg, bowl spread $S cm," \
-     "test seed $TEST_SEED, planner $PLANNER -> $OUT"
+     "$DRAWS units per pool demo, test seed $TEST_SEED, planner $PLANNER -> $OUT"
 mkdir -p "$OUT"
 
 python scripts/build_planner_data.py --shortcut table --pair "$A" "$B" --width "$W" --spread "$S" \
-    --test-seed "$TEST_SEED" --seeds "${SEEDS[@]}" --out-root "$JOB_SCRATCH/planner_data" ${BUILD_ARGS:-}
+    --test-seed "$TEST_SEED" --draws "$DRAWS" --seeds "${SEEDS[@]}" --out-root "$JOB_SCRATCH/planner_data" ${BUILD_ARGS:-}
 DATA="$JOB_SCRATCH/planner_data/$NAME"
 # Atomic copy: jobs that render the same dataset may finish at the same moment (jobs/h1_sweep.sbatch, Dec 9).
 cp "$DATA/manifest.json" "$OUT/.manifest.json.${SLURM_JOB_ID:-$$}"

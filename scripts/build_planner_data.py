@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from slgc.libero_scene import REPO_ROOT  # noqa: E402
-from slgc.planner_data import (TABLE_SHADE, TEST_SEED, build_dataset, build_table_dataset,  # noqa: E402
+from slgc.planner_data import (TABLE_DRAWS, TABLE_SHADE, TEST_SEED, build_dataset, build_table_dataset,  # noqa: E402
                                dataset_dirname, table_dirname)
 
 
@@ -46,7 +46,8 @@ def main():
     ap.add_argument("--test-views", type=int, default=8, help="views per test scene and range")
     ap.add_argument("--test-scenes", type=int, default=50, help="test scenes per task (LIBERO start states, max 50)")
     ap.add_argument("--width", type=float, default=None, help="table: width w (deg) of the shared azimuth range")
-    ap.add_argument("--draws", type=int, default=5, help="table: units per pool demo (n up to 40 x draws)")
+    ap.add_argument("--draws", type=int, default=TABLE_DRAWS,
+                    help="table: units per pool demo (n up to 40 x draws); a non-default value adds _d<draws> to the folder")
     ap.add_argument("--val-draws", type=int, default=8, help="table: units per validation demo")
     ap.add_argument("--test-draws", type=int, default=8, help="table: units per test scene")
     ap.add_argument("--shade", type=float, default=TABLE_SHADE, help="table: half-width of the shade offset")
@@ -71,7 +72,7 @@ def main():
     else:
         if args.width is None:
             ap.error("--width is required with --shortcut table")
-        out = args.out_root / table_dirname(args.pair, args.width, args.spread, args.test_seed)
+        out = args.out_root / table_dirname(args.pair, args.width, args.spread, args.test_seed, args.draws)
         build_table_dataset(out, args.pair, args.width, args.seeds, spread_cm=args.spread, size=args.size,
                             draws=args.draws, val_draws=args.val_draws, test_draws=args.test_draws,
                             test_scenes=args.test_scenes, test_seed=args.test_seed, shade=args.shade,
