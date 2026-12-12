@@ -51,20 +51,36 @@ def betai(a, b, x):
     return math.exp(lbeta) * h / a
 
 
+def t_two_sided_p(t, df):
+    """Two-sided p-value of Student's t with df degrees of freedom."""
+    return betai(df / 2, 0.5, df / (df + t * t))
+
+
+def t_critical(df, level=0.95):
+    """t such that P(|T| > t) = 1 - level for Student's t with df degrees of freedom (bisection)."""
+    lo, hi = 0.0, 1e4
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if t_two_sided_p(mid, df) > 1 - level else (lo, mid)
+    return (lo + hi) / 2
+
+
 def tests(values):
-    """Mean, sd, paired t, two-sided p; exact two-sided sign test."""
+    """Mean, sd, 95% t confidence interval for the mean, paired t, two-sided p; exact two-sided sign test."""
     n = len(values)
     mean = statistics.fmean(values)
     sd = statistics.stdev(values) if n > 1 else float("nan")
     if n > 1 and sd > 0:
         t = mean / (sd / math.sqrt(n))
-        p = betai((n - 1) / 2, 0.5, (n - 1) / (n - 1 + t * t))
+        p = t_two_sided_p(t, n - 1)
+        half = t_critical(n - 1) * sd / math.sqrt(n)
+        ci = f"95% CI [{mean - half:+.3f}, {mean + half:+.3f}]"
     else:
-        t, p = float("nan"), float("nan")
+        t, p, ci = float("nan"), float("nan"), "95% CI -"
     pos, neg = sum(v > 0 for v in values), sum(v < 0 for v in values)
     k, nz = min(pos, neg), pos + neg
     p_sign = min(1.0, 2 * sum(math.comb(nz, i) for i in range(k + 1)) / 2 ** nz) if nz else float("nan")
-    return (f"n={n} mean {mean:+.3f} sd {sd:.3f} | t={t:.2f} df={n - 1} p={p:.3f} | "
+    return (f"n={n} mean {mean:+.3f} sd {sd:.3f} {ci} | t={t:.2f} df={n - 1} p={p:.3f} | "
             f"sign {pos}+ {neg}- p={p_sign:.3f}")
 
 
